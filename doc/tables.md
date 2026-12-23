@@ -81,7 +81,25 @@ CREATE TABLE `article_like`
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='文章点赞表';
 ```
 
-> 聊天室相关表（`chat_messages`、`chat_user_states`、`chat_reports`、`chat_audit_logs`、`chat_moderation_logs`、`chat_settings`）以及 `comment`、`article_like`、`ai_review_log`、`user_profile` 由服务启动时 `AutoMigrate` 自动创建/补列；`user`、`article`、`category`、`tag`、`config`、`article_tag` 为核心基础表，新环境需先按本文档建表。
+## 邮箱验证码表
+```sql
+CREATE TABLE `email_code`
+(
+    `id`           BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    `purpose`      VARCHAR(32)     NOT NULL COMMENT '验证码用途',
+    `email_hash`   VARCHAR(64)     NOT NULL COMMENT '邮箱SHA-256哈希',
+    `code`         VARCHAR(16)     NOT NULL COMMENT '验证码',
+    `attempts`     INT             NOT NULL DEFAULT 0 COMMENT '错误尝试次数',
+    `last_sent_at` DATETIME        NOT NULL COMMENT '上次发送时间',
+    `expires_at`   DATETIME        NOT NULL COMMENT '过期时间',
+    `created_at`   DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_purpose_email_hash` (`purpose`, `email_hash`),
+    KEY `idx_expires_at` (`expires_at`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='邮箱验证码表';
+```
+
+> 聊天室相关表（`chat_messages`、`chat_user_states`、`chat_reports`、`chat_audit_logs`、`chat_moderation_logs`、`chat_settings`）以及 `comment`、`article_like`、`ai_review_log`、`user_profile`、`email_code` 由服务启动时 `AutoMigrate` 自动创建/补列；`user`、`article`、`category`、`tag`、`config`、`article_tag` 为核心基础表，新环境需先按本文档建表。
 
 # 用户数据表
 ```sql

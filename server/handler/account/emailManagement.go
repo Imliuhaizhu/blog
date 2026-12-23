@@ -15,10 +15,11 @@ import (
 	"math/big"
 	"net/smtp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // 邮箱验证码按用途隔离存储，避免注册验证码被用于重置密码等其他流程。
@@ -29,59 +30,86 @@ const (
 	emailPurposeChangePassword = "change_password"
 )
 
-type emailCodeEntry struct {
-	code       string
-	expiresAt  time.Time
-	lastSentAt time.Time
-	attempts   int
+// emailCodeCooldownError 表示验证码仍在发送冷却期内，wait 为剩余冷却时间。
+type emailCodeCooldownError struct {
+	wait time.Duration
 }
 
-// 邮箱验证码保存在进程内存中，重启后失效；单实例部署足够，多实例可换成 Redis。
-var emailCodeStore = struct {
-	sync.Mutex
-	entries map[string]*emailCodeEntry
-}{entries: make(map[string]*emailCodeEntry)}
-
-func emailCodeKey(purpose, email string) string {
-	return purpose + "|" + email
+func (e emailCodeCooldownError) Error() string {
+	return "email code cooldown"
 }
 
-// reserveEmailCode 检查冷却并生成、暂存验证码；失败返回给用户看的错误提示。
+// reserveEmailCode 检查冷却并生成、暂存验证码到 email_code 表；失败返回给用户看的错误提示。
 func reserveEmailCode(purpose, email string, now time.Time) (string, string) {
 	settings := LoadSettings()
-	key := emailCodeKey(purpose, email)
-	emailCodeStore.Lock()
-	defer emailCodeStore.Unlock()
-	if len(emailCodeStore.entries) > 4096 {
-		for k, v := range emailCodeStore.entries {
-			if now.After(v.expiresAt) {
-				delete(emailCodeStore.entries, k)
-			}
-		}
-	}
-	if entry, ok := emailCodeStore.entries[key]; ok {
-		if wait := settings.EmailCodeCooldown - now.Sub(entry.lastSentAt); wait > 0 {
-			seconds := int(wait.Seconds()) + 1
-			return "", fmt.Sprintf("验证码发送过于频繁，请 %d 秒后再试", seconds)
-		}
-	}
 	code, err := generateEmailCode()
 	if err != nil {
 		return "", "验证码发送失败，请稍后重试"
 	}
-	// 先占位保证冷却时间内不能重复发送，发送失败时再回滚。
-	emailCodeStore.entries[key] = &emailCodeEntry{
-		code:       code,
-		expiresAt:  now.Add(settings.EmailCodeTTL),
-		lastSentAt: now,
+	emailHash := helper.HashEmail(email)
+	// 顺带清理已过期记录，避免表无限增长。
+	if err := dao.Db.Where("expires_at < ?", now).Delete(&model.EmailCode{}).Error; err != nil {
+		log.Printf("清理过期邮箱验证码失败: %v", err)
 	}
-	return code, ""
+	// 并发首次发送时可能同时插入撞唯一索引，重试一次即可读到已写入的记录并返回冷却提示。
+	for attempt := 0; attempt < 2; attempt++ {
+		err = saveEmailCode(purpose, emailHash, code, now, settings)
+		if err == nil {
+			return code, ""
+		}
+		var cooldownErr emailCodeCooldownError
+		if errors.As(err, &cooldownErr) {
+			seconds := int(cooldownErr.wait.Seconds()) + 1
+			return "", fmt.Sprintf("验证码发送过于频繁，请 %d 秒后再试", seconds)
+		}
+		if attempt == 1 {
+			break
+		}
+	}
+	log.Printf("保存邮箱验证码失败(%s): %v", emailHash, err)
+	return "", "验证码发送失败，请稍后重试"
+}
+
+// saveEmailCode 在事务中加行锁检查冷却并写入新验证码，保证同一用途+邮箱只有一条有效记录。
+func saveEmailCode(purpose, emailHash, code string, now time.Time, settings Settings) error {
+	return dao.Db.Transaction(func(tx *gorm.DB) error {
+		var entry model.EmailCode
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("purpose = ? AND email_hash = ?", purpose, emailHash).
+			First(&entry).Error
+		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		if err == nil {
+			if wait := settings.EmailCodeCooldown - now.Sub(entry.LastSentAt); wait > 0 {
+				return emailCodeCooldownError{wait: wait}
+			}
+			return tx.Model(&model.EmailCode{}).
+				Where("id = ?", entry.ID).
+				Updates(map[string]any{
+					"code":         code,
+					"attempts":     0,
+					"last_sent_at": now,
+					"expires_at":   now.Add(settings.EmailCodeTTL),
+				}).Error
+		}
+		return tx.Create(&model.EmailCode{
+			Purpose:    purpose,
+			EmailHash:  emailHash,
+			Code:       code,
+			Attempts:   0,
+			LastSentAt: now,
+			ExpiresAt:  now.Add(settings.EmailCodeTTL),
+		}).Error
+	})
 }
 
 func discardEmailCode(purpose, email string) {
-	emailCodeStore.Lock()
-	delete(emailCodeStore.entries, emailCodeKey(purpose, email))
-	emailCodeStore.Unlock()
+	emailHash := helper.HashEmail(email)
+	if err := dao.Db.Where("purpose = ? AND email_hash = ?", purpose, emailHash).
+		Delete(&model.EmailCode{}).Error; err != nil {
+		log.Printf("删除邮箱验证码失败(%s): %v", emailHash, err)
+	}
 }
 
 func emailCodeSubjectBody(purpose, code string) (string, string) {
@@ -245,31 +273,57 @@ func VerifyPasswordChangeEmailCode(email, code string) string {
 // checkEmailCode 校验指定用途的邮箱验证码，consume 为 true 时校验通过后立即删除，保证只能使用一次。
 func checkEmailCode(purpose, email, code string, consume bool) string {
 	now := time.Now()
-	key := emailCodeKey(purpose, email)
-	emailCodeStore.Lock()
-	defer emailCodeStore.Unlock()
-
-	entry, ok := emailCodeStore.entries[key]
-	if !ok {
-		return "请先获取邮箱验证码"
+	emailHash := helper.HashEmail(email)
+	settings := LoadSettings()
+	msg := ""
+	// 事务 + 行锁保证错误次数自增与删除原子执行，避免并发请求绕过错误次数上限。
+	err := dao.Db.Transaction(func(tx *gorm.DB) error {
+		var entry model.EmailCode
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("purpose = ? AND email_hash = ?", purpose, emailHash).
+			First(&entry).Error
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			msg = "请先获取邮箱验证码"
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if now.After(entry.ExpiresAt) {
+			if err := tx.Delete(&model.EmailCode{}, entry.ID).Error; err != nil {
+				return err
+			}
+			msg = "验证码已过期，请重新获取"
+			return nil
+		}
+		if int(entry.Attempts) >= settings.EmailCodeMaxAttempts {
+			if err := tx.Delete(&model.EmailCode{}, entry.ID).Error; err != nil {
+				return err
+			}
+			msg = "验证码错误次数过多，请重新获取"
+			return nil
+		}
+		if subtle.ConstantTimeCompare([]byte(entry.Code), []byte(code)) != 1 {
+			if err := tx.Model(&model.EmailCode{}).Where("id = ?", entry.ID).
+				Update("attempts", gorm.Expr("attempts + 1")).Error; err != nil {
+				return err
+			}
+			msg = "验证码错误"
+			return nil
+		}
+		if consume {
+			// 验证通过后立即删除，保证验证码只能用一次。
+			if err := tx.Delete(&model.EmailCode{}, entry.ID).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		log.Printf("校验邮箱验证码失败(%s): %v", emailHash, err)
+		return "验证码校验失败，请稍后重试"
 	}
-	if now.After(entry.expiresAt) {
-		delete(emailCodeStore.entries, key)
-		return "验证码已过期，请重新获取"
-	}
-	if entry.attempts >= LoadSettings().EmailCodeMaxAttempts {
-		delete(emailCodeStore.entries, key)
-		return "验证码错误次数过多，请重新获取"
-	}
-	if subtle.ConstantTimeCompare([]byte(entry.code), []byte(code)) != 1 {
-		entry.attempts++
-		return "验证码错误"
-	}
-	if consume {
-		// 验证通过后立即删除，保证验证码只能用一次。
-		delete(emailCodeStore.entries, key)
-	}
-	return ""
+	return msg
 }
 
 func generateEmailCode() (string, error) {

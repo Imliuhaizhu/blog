@@ -55,6 +55,7 @@ func main() {
 		&model.ChatSetting{},
 		&model.CyberDebate{},
 		&model.CyberDebateMessage{},
+		&model.EmailCode{},
 	); err != nil {
 		panic(err)
 	}
