@@ -27,10 +27,10 @@ type ProfileStats struct {
 type FrontProfileResp struct {
 	UserID         int64                  `json:"user_id" description:"站点管理员用户 ID"`
 	Nickname       string                 `json:"nickname" description:"站点管理员昵称"`
+	Identity       string                 `json:"identity" description:"站点管理员对外展示的身份标识，空表示无"`
 	Avatar         string                 `json:"avatar" description:"头像地址"`
 	Signature      string                 `json:"signature" description:"个人签名"`
 	Address        string                 `json:"address" description:"所在地"`
-	Github         string                 `json:"github" description:"GitHub 账号或主页"`
 	Education      string                 `json:"education" description:"教育经历"`
 	WorkExperience string                 `json:"work_experience" description:"工作经历"`
 	SocialAccounts []ProfileSocialAccount `json:"social_accounts" description:"社交账号列表"`
@@ -43,6 +43,7 @@ type FrontProfileResp struct {
 type MyProfileResp struct {
 	UserID   int64  `json:"user_id" description:"用户 ID"`
 	Nickname string `json:"nickname" description:"用户昵称"`
+	Identity string `json:"identity" description:"当前用户对外展示的身份标识，空表示普通读者"`
 	Email    string `json:"email" description:"脱敏后的绑定邮箱"`
 	Avatar   string `json:"avatar" description:"用户头像地址"`
 }
@@ -125,11 +126,11 @@ type GetMyArticlesResp struct {
 type AdminProfileResp struct {
 	UserID         int64           `json:"user_id" description:"管理员用户 ID"`
 	Nickname       string          `json:"nickname" description:"管理员昵称"`
+	Identity       string          `json:"identity" description:"管理员对外展示的身份标识"`
 	Email          string          `json:"email" description:"管理员绑定邮箱"`
 	Avatar         string          `json:"avatar" description:"头像地址"`
 	Signature      string          `json:"signature" description:"个人签名"`
 	Address        string          `json:"address" description:"所在地"`
-	Github         string          `json:"github" description:"GitHub 账号或主页"`
 	Education      string          `json:"education" description:"教育经历"`
 	WorkExperience string          `json:"work_experience" description:"工作经历"`
 	SocialAccounts []SocialAccount `json:"social_accounts" description:"社交账号列表"`
@@ -143,7 +144,6 @@ type UpdateProfileReq struct {
 	Nickname         *string         `json:"nickname" description:"新的用户昵称，不传表示不修改"`
 	Signature        string          `json:"signature" description:"个人签名"`
 	Address          string          `json:"address" description:"所在地"`
-	Github           string          `json:"github" description:"GitHub 账号或主页"`
 	Education        string          `json:"education" description:"教育经历"`
 	WorkExperience   string          `json:"work_experience" description:"工作经历"`
 	SocialAccounts   []SocialAccount `json:"social_accounts" description:"社交账号列表"`

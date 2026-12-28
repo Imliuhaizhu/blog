@@ -2,8 +2,11 @@
 import { computed, inject, onMounted, ref, watch, watchEffect } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import ArticleCard from "../../components/ArticleCard.vue";
+import IdentityBadge from "../../components/IdentityBadge.vue";
+import PixelEmpty from "../../components/PixelEmpty.vue";
 import PixelIcon from "../../components/PixelIcon.vue";
 import PixelMascot from "../../components/PixelMascot.vue";
+import PixelSkeleton from "../../components/PixelSkeleton.vue";
 import { fetchArticles, fetchPinnedArticles } from "../../api/article";
 import { pageTitle, siteConfig } from "../../utils/siteConfig";
 
@@ -55,16 +58,9 @@ const avatarInitial = computed(() =>
   (account.profile?.nickname || "我").slice(0, 1).toUpperCase()
 );
 
-const githubUrl = computed(() => {
-  const value = (account.profile?.github || "").trim();
-  if (!value) {
-    return "";
-  }
-  if (/^https?:\/\//i.test(value)) {
-    return value;
-  }
-  return `https://github.com/${value.replace(/^@/, "")}`;
-});
+function isExternalUrl(url) {
+  return /^https?:\/\//i.test(String(url || "").trim());
+}
 
 // 优先使用资料接口返回的站点统计，接口未返回时退回到当前列表数据。
 const profileStats = computed(() => ({
@@ -170,7 +166,7 @@ onMounted(() => {
         <div class="hero-actions">
           <a class="btn btn-primary hero-btn" href="#article-list">开始阅读</a>
           <RouterLink class="btn hero-btn" :to="{ name: 'arena' }">赛博斗蛐蛐</RouterLink>
-          <RouterLink class="btn hero-btn" :to="{ name: 'chat' }">聊天室</RouterLink>
+          <RouterLink class="btn hero-btn" :to="{ name: 'chat-room' }">聊天室</RouterLink>
         </div>
         <div class="hero-stats" aria-label="站点数据">
           <span class="hero-stat"><strong>{{ profileStats.articles }}</strong> 篇文章</span>
@@ -241,8 +237,8 @@ onMounted(() => {
       </div>
 
       <div class="list-meta">
-        <span v-if="total > 0">共 {{ total }} 篇文章</span>
-        <span v-else-if="loading">加载中…</span>
+        <span v-if="loading">正在翻找文章…</span>
+        <span v-else-if="total > 0">共 {{ total }} 篇文章</span>
         <span v-if="listError" class="status error">加载失败</span>
       </div>
 
@@ -254,10 +250,21 @@ onMounted(() => {
       </div>
 
       <template v-else>
-        <p v-if="loading" class="empty">加载中…</p>
-        <p v-else-if="articles.length === 0" class="empty">
-          {{ emptyText }}
-        </p>
+        <PixelSkeleton v-if="loading" variant="article" :count="3" />
+        <PixelEmpty
+          v-else-if="articles.length === 0"
+          icon="cat"
+          :title="emptyText"
+          :desc="
+            hasFilter
+              ? '换个关键词试试，或者清除筛选回到全部文章。'
+              : '恶魔叮还没翻到文章，先去写一篇吧。'
+          "
+        >
+          <RouterLink v-if="hasFilter" class="btn px-empty-action" to="/">
+            清除筛选
+          </RouterLink>
+        </PixelEmpty>
         <div v-else class="article-list">
           <ArticleCard
             v-for="item in articles"
@@ -301,7 +308,13 @@ onMounted(() => {
             {{ avatarInitial }}
           </div>
         </div>
-        <h2 class="profile-name">{{ account.profile?.nickname || siteConfig.title }}</h2>
+        <div class="profile-name-row">
+          <h2 class="profile-name">{{ account.profile?.nickname || siteConfig.title }}</h2>
+          <IdentityBadge
+            v-if="account.profile?.identity"
+            :identity="account.profile.identity"
+          />
+        </div>
         <p v-if="account.profile?.signature" class="profile-bio">
           {{ account.profile.signature }}
         </p>
@@ -309,12 +322,6 @@ onMounted(() => {
         <div v-if="account.profile" class="profile-details">
           <p v-if="account.profile.address" class="profile-detail">
             <span>现居</span>{{ account.profile.address }}
-          </p>
-          <p v-if="account.profile.github" class="profile-detail">
-            <span>GitHub</span>
-            <a :href="githubUrl" target="_blank" rel="noopener">
-              {{ account.profile.github }}
-            </a>
           </p>
         </div>
 
@@ -394,7 +401,16 @@ onMounted(() => {
                 class="profile-card-social"
               >
                 <span class="profile-card-social-name">{{ item.name }}</span>
-                <span class="profile-card-social-url">{{ item.url }}</span>
+                <a
+                  v-if="isExternalUrl(item.url)"
+                  class="profile-card-social-url profile-card-social-link"
+                  :href="item.url"
+                  target="_blank"
+                  rel="noopener"
+                >
+                  {{ item.url }}
+                </a>
+                <span v-else class="profile-card-social-url">{{ item.url }}</span>
               </div>
             </div>
           </section>
@@ -409,7 +425,7 @@ onMounted(() => {
             重试
           </button>
         </p>
-        <p v-else-if="pinnedLoading" class="profile-empty">加载中…</p>
+        <PixelSkeleton v-else-if="pinnedLoading" variant="row" :count="3" />
         <ol v-else-if="pinnedArticles.length > 0" class="pinned-list">
           <li v-for="(item, index) in pinnedArticles" :key="item.id">
             <RouterLink
@@ -460,6 +476,19 @@ onMounted(() => {
 <style scoped>
 .home-main {
   padding-top: 26px;
+}
+
+.profile-name-row {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.profile-name-row .profile-name {
+  margin-bottom: 0;
 }
 
 .pixel-hero {
@@ -787,6 +816,21 @@ onMounted(() => {
 
 #article-list {
   scroll-margin-top: 92px;
+}
+
+.px-empty-action {
+  margin-top: 14px;
+  text-decoration: none;
+}
+
+.pinned-card :deep(.px-skeleton) {
+  gap: 8px;
+}
+
+.pinned-card :deep(.px-sk-row) {
+  padding: 8px 10px;
+  border-width: 1px;
+  box-shadow: none;
 }
 
 @keyframes twinkle {

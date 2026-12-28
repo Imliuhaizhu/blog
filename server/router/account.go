@@ -20,10 +20,10 @@ func registerAccount(r *gin.Engine, admin *gin.RouterGroup) {
 	// 找回密码：发送重置密码邮箱验证码并重置密码。
 	r.POST("/send_reset_password_code", account.Handler.SendResetPasswordCode)
 	r.POST("/reset_password", account.Handler.ResetPassword)
-	// 用一次性票据兑换管理员登录态：POST /admin/handoff/exchange。
+	// 用一次性票据兑换后台登录态：POST /admin/handoff/exchange。
 	r.POST("/admin/handoff/exchange", account.Handler.ExchangeHandoffTicket)
-	// 为当前管理员签发一次性后台登录票据：POST /admin/handoff/ticket。
-	admin.POST("/handoff/ticket", account.Handler.CreateHandoffTicket)
+	// 为当前有后台权限的用户签发一次性后台登录票据：POST /admin/handoff/ticket。
+	admin.POST("/handoff/ticket", middleware.RequireAdminAccess, account.Handler.CreateHandoffTicket)
 
 	// 前台账号设置（需要登录）：换绑邮箱。
 	userGroup := r.Group("/user")

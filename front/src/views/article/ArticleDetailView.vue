@@ -5,7 +5,10 @@ import { marked } from "marked";
 import DOMPurify from "dompurify";
 import { fetchArticleDetail, toggleArticleLike } from "../../api/article";
 import { createComment, deleteComment, fetchComments } from "../../api/comment";
+import IdentityBadge from "../../components/IdentityBadge.vue";
+import PixelEmpty from "../../components/PixelEmpty.vue";
 import PixelIcon from "../../components/PixelIcon.vue";
+import PixelSkeleton from "../../components/PixelSkeleton.vue";
 import { pageTitle, siteConfig } from "../../utils/siteConfig";
 
 const commentMaxLength = computed(() => siteConfig.comment_max_length);
@@ -399,7 +402,7 @@ onBeforeUnmount(() => {
       <button class="btn" type="button" @click="loadDetail">重新加载</button>
     </div>
 
-    <p v-else-if="loading" class="empty">加载中…</p>
+    <PixelSkeleton v-else-if="loading" variant="detail" />
 
     <template v-else-if="article">
       <article class="detail-card">
@@ -540,9 +543,12 @@ onBeforeUnmount(() => {
               重新加载
             </button>
           </div>
-          <p v-else-if="displayComments.length === 0" class="empty comment-empty">
-            还没有评论，来抢沙发吧～
-          </p>
+          <PixelEmpty
+            v-else-if="displayComments.length === 0"
+            class="comment-empty"
+            icon="chat"
+            title="还没有评论，来抢沙发吧～"
+          />
           <ul v-else class="comment-list">
             <li
               v-for="comment in displayComments"
@@ -561,6 +567,7 @@ onBeforeUnmount(() => {
               <div class="comment-body">
                 <div class="comment-meta">
                   <span class="comment-nickname">{{ comment.nickname }}</span>
+                  <IdentityBadge :identity="comment.identity" />
                   <span v-if="comment.pending" class="comment-pending-tag">
                     AI 审阅中
                   </span>

@@ -2,8 +2,8 @@
 //
 // 它和前台文章接口的区别：
 //   - 后台接口全部注册在 router/router.go 的 /admin 路由组下，请求必须依次经过
-//     middleware.AuthRequired（校验 JWT 是否有效）和 middleware.AdminRequired
-//     （校验角色 role == 1），所以 handler 里可以放心假设“调用者已登录且是管理员”；
+//     middleware.AuthRequired（校验 JWT 是否有效）与具体接口的权限码校验，
+//     所以 handler 里可以放心假设“调用者已登录且拥有对应后台权限”；
 //   - 统一用 helper.Success / helper.Error 返回，HTTP 状态码恒为 200，
 //     真正表示业务成败的是响应体里的 code 字段（0 成功，非 0 失败）。
 package article
@@ -111,9 +111,16 @@ func (adminHandler) Index(c *gin.Context) {
 	}
 
 	// total 是 int64，这里显式转成 int 与 Resp 对齐（文章量级远小于 int 上限）。
+	authors, err := loadAuthorNames(list)
+	if err != nil {
+		log.Printf("查询文章作者失败: %v", err)
+		helper.Error(c, 1, "获取文章列表失败，请稍后重试")
+		return
+	}
+	likeCounts := loadLikeCounts(list)
 	items := make([]api.ArticleItem, 0, len(list))
 	for _, item := range list {
-		items = append(items, articleItemFromModel(item))
+		items = append(items, articleItemFromModel(item, authors[item.UserID], likeCounts[item.ID]))
 	}
 	helper.Success(c, api.AdminArticleListResp{List: items, Total: int(total)}, "获取文章列表成功")
 }
@@ -134,6 +141,15 @@ func (adminHandler) Stats(c *gin.Context) {
 		return
 	}
 	helper.Success(c, stats, "获取文章统计成功")
+}
+
+// AIPrompts 返回文章 AI 写作助手当前生效的默认提示词，供前端弹窗预填。
+// 请求示例：GET /admin/article/ai-prompts
+func (adminHandler) AIPrompts(c *gin.Context) {
+	helper.Success(c, api.AIAssistPromptsResp{
+		CompletePrompt: DefaultArticleCompletePrompt,
+		PolishPrompt:   DefaultArticlePolishPrompt,
+	}, "获取默认提示词成功")
 }
 
 // AIAssist 根据已填写的标题和正文（大纲/片段）调用 AI 补全或润色文章。
@@ -170,7 +186,7 @@ func (adminHandler) AIAssist(c *gin.Context) {
 		return
 	}
 	if utf8.RuneCountInString(prompt) > articleCfg.AIPromptMaxRunes {
-		helper.Error(c, 1, fmt.Sprintf("润色提示词不能超过 %d 个字", articleCfg.AIPromptMaxRunes))
+		helper.Error(c, 1, fmt.Sprintf("提示词不能超过 %d 个字", articleCfg.AIPromptMaxRunes))
 		return
 	}
 
@@ -266,11 +282,11 @@ func validateArticleRefs(req api.ArticleUpsertReq) error {
 	return nil
 }
 
-// currentUser 取出“当前登录用户”的 ID 和昵称，用于文章归属与作者展示名。
+// currentUser 取出“当前登录用户”的 ID，用于文章归属。
 //
-// 为什么不在请求体里让前端传 author / user_id？
+// 为什么不在请求体里让前端传 user_id？
 // 因为客户端数据不可信：前端传什么就能写什么，可能冒充别人。
-// 正确做法是从服务端验签后的 JWT 里拿 UID，再回数据库查用户信息。
+// 正确做法是从服务端验签后的 JWT 里拿 UID，再回数据库确认用户存在。
 func currentUser(c *gin.Context) (model.User, error) {
 	// auth.Get 读取的是 AuthRequired 中间件在验签成功后写入上下文的登录信息。
 	info, ok := auth.Get(c)
@@ -281,32 +297,17 @@ func currentUser(c *gin.Context) (model.User, error) {
 	var u model.User
 	// 只查需要的列，避免把 password_hash 读进内存。
 	// First(&u, info.UID) 等价于 WHERE id = ? LIMIT 1（按主键查询）。
-	if err := dao.Db.Select("id, nickname").First(&u, info.UID).Error; err != nil {
+	if err := dao.Db.Select("id").First(&u, info.UID).Error; err != nil {
 		return model.User{}, errors.New("当前登录用户不存在")
 	}
 	return u, nil
 }
 
-// replaceArticleTags 用给定的标签集合“全量覆盖”一篇文章的标签关系。
-//
-// 策略：先删掉该文章所有旧关系，再批量插入新关系。
-// 相比“逐条对比增删”，这种写法简单、幂等，也不需要先查旧数据；
-// 标签数量很少（个位数到几十），成本可以接受。
-//
-// 必须在事务中调用：如果删完旧标签、插入新标签时失败，
-// 事务回滚能避免文章变成“没有任何标签”的中间状态。
-func replaceArticleTags(tx *gorm.DB, articleID int64, tagIDs []int64) error {
-	// 先清空旧关系。注意 Delete 必须带 Where，否则会删全表。
-	if err := tx.Where("article_id = ?", articleID).Delete(&model.ArticleTag{}).Error; err != nil {
-		return err
-	}
-
-	// seen 用来去重：客户端可能重复传同一个 tag_id，
-	// 而 article_tag 的主键是 (article_id, tag_id)，重复插入会报主键冲突。
+// normalizeTagIDs 过滤非法 ID 并去重，返回用于保存到 article.tag_ids 的标签 ID 列表。
+func normalizeTagIDs(tagIDs []int64) []int64 {
 	seen := make(map[int64]struct{}, len(tagIDs))
-	rows := make([]model.ArticleTag, 0, len(tagIDs))
+	result := make([]int64, 0, len(tagIDs))
 	for _, tagID := range tagIDs {
-		// 跳过非法 ID（0 / 负数），避免写入脏数据。
 		if tagID <= 0 {
 			continue
 		}
@@ -314,17 +315,9 @@ func replaceArticleTags(tx *gorm.DB, articleID int64, tagIDs []int64) error {
 			continue
 		}
 		seen[tagID] = struct{}{}
-		rows = append(rows, model.ArticleTag{ArticleID: articleID, TagID: tagID})
+		result = append(result, tagID)
 	}
-
-	// 没有有效标签时直接返回，避免执行一条空的 INSERT。
-	if len(rows) == 0 {
-		return nil
-	}
-
-	// Create 传切片时，GORM 会生成一条批量 INSERT（多个 VALUES），
-	// 比在循环里逐条插入少很多次数据库往返。
-	return tx.Create(&rows).Error
+	return result
 }
 
 // Create 新增一篇文章。
@@ -369,8 +362,7 @@ func (adminHandler) Create(c *gin.Context) {
 
 	article := model.Article{
 		CategoryID: req.CategoryID,
-		Author:     user.Nickname,
-		// UserID 是文章归属的唯一依据，后续“我的文章”和置顶校验都按它查。
+		// UserID 是文章归属的唯一依据，作者展示名按它关联 user 表读取。
 		UserID:  user.ID,
 		Title:   req.Title,
 		Content: req.Content,
@@ -380,22 +372,11 @@ func (adminHandler) Create(c *gin.Context) {
 		//   - CreatedAt 有 DEFAULT CURRENT_TIMESTAMP；
 		//   - ViewCount 有 DEFAULT 0。
 		// GORM 遇到带 default 标签的零值字段会省略该列，让数据库默认值生效。
+		TagIDs:       model.EncodeInt64JSON(normalizeTagIDs(req.TagIDs)),
+		LikedUserIDs: "[]",
 	}
 
-	// Transaction 会把 tx 传进回调：
-	//   - 回调返回 nil → 提交事务；
-	//   - 回调返回 error → 自动回滚。
-	// 这样“插入文章”和“写入标签关系”是一个原子操作，
-	// 不会出现文章创建成功但标签没写进去的半成品数据。
-	err = dao.Db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&article).Error; err != nil {
-			return err
-		}
-		// Create 成功后 GORM 会把自增主键回填到 article.ID，
-		// 所以紧接着就能用它插标签关系。
-		return replaceArticleTags(tx, article.ID, req.TagIDs)
-	})
-	if err != nil {
+	if err := dao.Db.Create(&article).Error; err != nil {
 		log.Printf("新增文章失败: %v", err)
 		helper.Error(c, 1, "新增文章失败，请稍后重试")
 		return
@@ -433,18 +414,8 @@ func (adminHandler) Edit(c *gin.Context) {
 		return
 	}
 
-	// tagIDs 初始化为空切片，保证前端拿到的是 [] 而不是 null。
-	tagIDs := make([]int64, 0)
-	// Pluck("tag_id") 只查一列：
-	// SELECT tag_id FROM article_tag WHERE article_id = ?，
-	// 比查整张关系表再手动取值更省内存。
-	if err := dao.Db.Model(&model.ArticleTag{}).
-		Where("article_id = ?", id).
-		Pluck("tag_id", &tagIDs).Error; err != nil {
-		log.Printf("查询文章标签失败 article_id=%d: %v", id, err)
-		helper.Error(c, 1, "获取文章失败，请稍后重试")
-		return
-	}
+	// 标签 ID 直接从文章行的 tag_ids JSON 解析，保证前端拿到的是 [] 而不是 null。
+	tagIDs := article.TagIDList()
 
 	// 转成专门的响应结构体，把标签 ID 合并进来，
 	// 前端编辑表单一次请求就能填好所有字段。
@@ -507,7 +478,7 @@ func (adminHandler) Update(c *gin.Context) {
 		oldContent = article.Content
 
 		// 用 map 更新有三个好处：
-		//   1. 白名单：只有列出的字段会被写，客户端无法篡改 author/view_count；
+		//   1. 白名单：只有列出的字段会被写，客户端无法篡改 user_id/view_count；
 		//   2. map 里的零值也会被写入，而 struct Updates 会忽略零值字段；
 		//   3. 不会像 Save 那样整行覆盖，避免把并发时的浏览量等字段写旧。
 		// 分类直接写 article.category_id；标签是关系表，单独覆盖。
@@ -516,12 +487,11 @@ func (adminHandler) Update(c *gin.Context) {
 			"content":     req.Content,
 			"category_id": req.CategoryID,
 			"status":      status,
+			"tag_ids":     model.EncodeInt64JSON(normalizeTagIDs(req.TagIDs)),
 		}).Error; err != nil {
 			return err
 		}
-
-		// 标签走“全量覆盖”，并且与文章更新在同一个事务里。
-		return replaceArticleTags(tx, id, req.TagIDs)
+		return nil
 	})
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -597,23 +567,8 @@ func (adminHandler) Delete(c *gin.Context) {
 		}
 		deletedContent = article.Content
 
-		// 先删子表（标签关系、评论审阅日志、评论、点赞记录）。
-		if err := tx.Where("article_id = ?", id).Delete(&model.ArticleTag{}).Error; err != nil {
-			return err
-		}
-		var commentIDs []int64
-		if err := tx.Model(&model.Comment{}).Where("article_id = ?", id).Pluck("id", &commentIDs).Error; err != nil {
-			return err
-		}
-		if len(commentIDs) > 0 {
-			if err := tx.Where("comment_id IN ?", commentIDs).Delete(&model.AIReviewLog{}).Error; err != nil {
-				return err
-			}
-		}
+		// 先删评论子表，再删主表（标签与点赞都保存在文章行内 JSON 中，随行删除）。
 		if err := tx.Where("article_id = ?", id).Delete(&model.Comment{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("article_id = ?", id).Delete(&model.ArticleLike{}).Error; err != nil {
 			return err
 		}
 

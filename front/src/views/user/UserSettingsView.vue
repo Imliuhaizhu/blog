@@ -23,6 +23,7 @@ const uploading = ref(false);
 const error = ref("");
 const success = ref("");
 const nickname = ref("");
+const identity = ref("");
 const email = ref("");
 const avatar = ref("");
 const avatarInput = ref(null);
@@ -58,6 +59,7 @@ async function loadProfile() {
   try {
     const data = await fetchMyProfile();
     nickname.value = data.nickname || "";
+    identity.value = data.identity || "";
     email.value = data.email || "";
     avatar.value = data.avatar || "";
   } catch (err) {
@@ -162,7 +164,6 @@ async function submitPassword() {
     localStorage.removeItem("token");
     localStorage.removeItem("user");
     localStorage.removeItem("chat_blocked_users");
-    localStorage.removeItem("chat_shield");
     window.dispatchEvent(new Event("auth-changed"));
     passwordRedirectTimer = setTimeout(() => {
       router.replace({ name: "login", query: { redirect: "/settings" } });
@@ -423,6 +424,14 @@ onBeforeUnmount(() => {
               />
             </label>
             <p class="field-hint">昵称最多 30 个字，评论区会显示新昵称。</p>
+
+            <label class="field">
+              <span>身份标识</span>
+              <input :value="identity || '普通读者'" type="text" disabled />
+            </label>
+            <p class="field-hint">
+              身份标识由拥有相应权限的管理员设置，默认跟随角色，不能自行修改。
+            </p>
 
             <label class="field">
               <span>当前邮箱（已脱敏）</span>

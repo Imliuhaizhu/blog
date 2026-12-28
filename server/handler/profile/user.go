@@ -4,9 +4,9 @@ import (
 	api "blog/api/profile"
 	"blog/dao"
 	"blog/dao/auth"
+	"blog/dao/authstate"
 	"blog/dao/model"
 	"blog/handler/account"
-	"blog/handler/chat"
 	siteconfig "blog/handler/config"
 	"blog/helper"
 	"errors"
@@ -62,18 +62,9 @@ func (frontHandler) UpdateMyProfile(c *gin.Context) {
 	}
 
 	if nickname != user.Nickname {
-		err := dao.Db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Model(&model.User{}).
-				Where("id = ?", user.ID).
-				Update("nickname", nickname).Error; err != nil {
-				return err
-			}
-			// 文章展示作者存的是昵称字符串，改名时只同步自己名下且仍署旧名的文章。
-			return tx.Model(&model.Article{}).
-				Where("user_id = ? AND author = ?", user.ID, user.Nickname).
-				Update("author", nickname).Error
-		})
-		if err != nil {
+		if err := dao.Db.Model(&model.User{}).
+			Where("id = ?", user.ID).
+			Update("nickname", nickname).Error; err != nil {
 			helper.Error(c, 1, "修改失败，请稍后重试")
 			return
 		}
@@ -135,27 +126,25 @@ func (frontHandler) UploadMyAvatar(c *gin.Context) {
 	}
 	url := "/uploads/avatars/" + filename
 
-	var profile model.UserProfile
+	var user model.User
 	oldAvatar := ""
-	err = dao.Db.Where("user_id = ?", info.UID).First(&profile).Error
+	err = dao.Db.Select("id, avatar").Where("id = ?", info.UID).First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		profile = model.UserProfile{UserID: info.UID, Avatar: url}
-		if err := dao.Db.Create(&profile).Error; err != nil {
-			helper.RemoveUploadFile(url)
-			helper.Error(c, 1, "保存头像失败，请稍后重试")
-			return
-		}
-	} else if err != nil {
+		helper.RemoveUploadFile(url)
+		helper.Error(c, 1, "用户不存在")
+		return
+	}
+	if err != nil {
 		helper.RemoveUploadFile(url)
 		helper.Error(c, 1, "保存头像失败，请稍后重试")
 		return
-	} else {
-		oldAvatar = profile.Avatar
-		if err := dao.Db.Model(&profile).Update("avatar", url).Error; err != nil {
-			helper.RemoveUploadFile(url)
-			helper.Error(c, 1, "保存头像失败，请稍后重试")
-			return
-		}
+	}
+	oldAvatar = user.Avatar
+	if err := dao.Db.Model(&model.User{}).Where("id = ?", user.ID).
+		UpdateColumns(map[string]any{"avatar": url, "updated_at": time.Now()}).Error; err != nil {
+		helper.RemoveUploadFile(url)
+		helper.Error(c, 1, "保存头像失败，请稍后重试")
+		return
 	}
 	if oldAvatar != "" && oldAvatar != url {
 		helper.RemoveUploadFile(oldAvatar)
@@ -250,7 +239,7 @@ func (frontHandler) ChangePassword(c *gin.Context) {
 		helper.Error(c, 1, "修改密码失败，请稍后重试")
 		return
 	}
-	if err := chat.IncrementTokenVersion(user.ID); err != nil {
+	if err := authstate.IncrementTokenVersion(user.ID); err != nil {
 		log.Printf("修改密码后递增 token_version 失败 user_id=%d: %v", user.ID, err)
 	}
 

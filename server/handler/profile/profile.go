@@ -5,6 +5,7 @@ import (
 	"blog/dao"
 	"blog/dao/auth"
 	"blog/dao/model"
+	"blog/dao/rbac"
 	"blog/helper"
 	"encoding/json"
 	"errors"
@@ -13,7 +14,7 @@ import (
 	"gorm.io/gorm"
 )
 
-// GetProfile 返回站点管理员（role=1）的完整个人资料和站点统计，供首页个人卡片展示。
+// GetProfile 返回站点管理员（内置 admin 角色）的完整个人资料和站点统计，供首页个人卡片展示。
 // 请求示例：GET /get_profile（无需登录）
 func (frontHandler) GetProfile(c *gin.Context) {
 	resp := &api.FrontProfileResp{
@@ -33,9 +34,23 @@ func (frontHandler) GetProfile(c *gin.Context) {
 		return
 	}
 
+	var adminRole model.Role
+	err := dao.Db.Select("id").
+		Where("code = ? AND status = ?", model.AdminRoleCode, model.RoleStatusEnabled).
+		First(&adminRole).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		helper.Success(c, resp, "获取个人信息成功")
+		return
+	}
+	if err != nil {
+		helper.Error(c, 1, "获取个人信息失败")
+		return
+	}
+
 	var user model.User
-	err := dao.Db.Select("id, nickname").
-		Where("role = ?", 1).
+	err = dao.Db.Model(&model.User{}).
+		Select("id, nickname, identity, avatar, signature, address, education, work_experience, social_accounts, tech_fields, hobbies").
+		Where("JSON_CONTAINS(role_ids, ?)", model.JSONContainsArg(adminRole.ID)).
 		Order("id asc").
 		First(&user).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -47,26 +62,17 @@ func (frontHandler) GetProfile(c *gin.Context) {
 		return
 	}
 
-	var profile model.UserProfile
-	err = dao.Db.Where("user_id = ?", user.ID).First(&profile).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		profile = model.UserProfile{UserID: user.ID}
-	} else if err != nil {
-		helper.Error(c, 1, "获取个人信息失败")
-		return
-	}
-
 	resp.UserID = user.ID
 	resp.Nickname = user.Nickname
-	resp.Avatar = profile.Avatar
-	resp.Signature = profile.Signature
-	resp.Address = profile.Address
-	resp.Github = profile.Github
-	resp.Education = profile.Education
-	resp.WorkExperience = profile.WorkExperience
-	resp.SocialAccounts = decodeProfileSocialAccounts(profile.SocialAccounts)
-	resp.TechFields = decodeProfileStringList(profile.TechFields)
-	resp.Hobbies = decodeProfileStringList(profile.Hobbies)
+	resp.Identity = rbac.LoadDisplayIdentity(user.ID)
+	resp.Avatar = user.Avatar
+	resp.Signature = user.Signature
+	resp.Address = user.Address
+	resp.Education = user.Education
+	resp.WorkExperience = user.WorkExperience
+	resp.SocialAccounts = decodeProfileSocialAccounts(user.SocialAccounts)
+	resp.TechFields = decodeProfileStringList(user.TechFields)
+	resp.Hobbies = decodeProfileStringList(user.Hobbies)
 
 	helper.Success(c, resp, "获取个人信息成功")
 }
@@ -81,18 +87,8 @@ func (frontHandler) GetMyProfile(c *gin.Context) {
 	}
 
 	var user model.User
-	if err := dao.Db.Select("id, nickname, email").First(&user, info.UID).Error; err != nil {
+	if err := dao.Db.Select("id, nickname, email, avatar").First(&user, info.UID).Error; err != nil {
 		helper.Error(c, 1, "用户不存在")
-		return
-	}
-
-	avatar := ""
-	var profile model.UserProfile
-	err := dao.Db.Select("avatar").Where("user_id = ?", user.ID).First(&profile).Error
-	if err == nil {
-		avatar = profile.Avatar
-	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
-		helper.Error(c, 1, "获取个人信息失败")
 		return
 	}
 
@@ -105,8 +101,9 @@ func (frontHandler) GetMyProfile(c *gin.Context) {
 	helper.Success(c, api.MyProfileResp{
 		UserID:   user.ID,
 		Nickname: user.Nickname,
+		Identity: rbac.LoadDisplayIdentity(user.ID),
 		Email:    helper.MaskEmail(email),
-		Avatar:   avatar,
+		Avatar:   user.Avatar,
 	}, "获取个人信息成功")
 }
 
@@ -116,6 +113,9 @@ func decodeProfileStringList(raw string) []string {
 		return list
 	}
 	_ = json.Unmarshal([]byte(raw), &list)
+	if list == nil {
+		list = make([]string, 0)
+	}
 	return list
 }
 
@@ -125,5 +125,8 @@ func decodeProfileSocialAccounts(raw string) []api.ProfileSocialAccount {
 		return list
 	}
 	_ = json.Unmarshal([]byte(raw), &list)
+	if list == nil {
+		list = make([]api.ProfileSocialAccount, 0)
+	}
 	return list
 }

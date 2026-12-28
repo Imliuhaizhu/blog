@@ -25,16 +25,9 @@ const initial = computed(() =>
   (profile.value?.nickname || "A").slice(0, 1).toUpperCase()
 );
 
-const githubUrl = computed(() => {
-  const value = (profile.value?.github || "").trim();
-  if (!value) {
-    return "";
-  }
-  if (/^https?:\/\//i.test(value)) {
-    return value;
-  }
-  return `https://github.com/${value.replace(/^@/, "")}`;
-});
+function isExternalUrl(url) {
+  return /^https?:\/\//i.test(String(url || "").trim());
+}
 
 function formatDate(value) {
   if (!value) {
@@ -82,7 +75,17 @@ onMounted(loadProfile);
             </n-avatar>
             <div class="profile-head-info">
               <div class="profile-head-top">
-                <h1 class="profile-head-name">{{ profile.nickname }}</h1>
+                <div class="profile-head-name-row">
+                  <h1 class="profile-head-name">{{ profile.nickname }}</h1>
+                  <n-tag
+                    v-if="profile.identity"
+                    type="primary"
+                    round
+                    :bordered="false"
+                  >
+                    {{ profile.identity }}
+                  </n-tag>
+                </div>
                 <n-button
                   type="primary"
                   @click="router.push({ name: 'profile-edit' })"
@@ -122,19 +125,6 @@ onMounted(loadProfile);
             <p v-else class="profile-empty">尚未填写现居地址。</p>
           </n-card>
 
-          <n-card title="GitHub">
-            <a
-              v-if="profile.github"
-              class="profile-link"
-              :href="githubUrl"
-              target="_blank"
-              rel="noopener"
-            >
-              {{ profile.github }}
-            </a>
-            <p v-else class="profile-empty">尚未填写 GitHub 账号。</p>
-          </n-card>
-
           <n-card title="社交账号" class="profile-grid-wide">
             <div v-if="profile.social_accounts.length > 0" class="profile-socials">
               <div
@@ -143,7 +133,16 @@ onMounted(loadProfile);
                 class="profile-social"
               >
                 <span class="profile-social-name">{{ item.name }}</span>
-                <span class="profile-social-url">{{ item.url }}</span>
+                <a
+                  v-if="isExternalUrl(item.url)"
+                  class="profile-social-url profile-social-link"
+                  :href="item.url"
+                  target="_blank"
+                  rel="noopener"
+                >
+                  {{ item.url }}
+                </a>
+                <span v-else class="profile-social-url">{{ item.url }}</span>
               </div>
             </div>
             <p v-else class="profile-empty">尚未填写社交账号。</p>
@@ -238,6 +237,13 @@ onMounted(loadProfile);
   flex-wrap: wrap;
 }
 
+.profile-head-name-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
 .profile-head-name {
   margin: 0;
   font-size: 26px;
@@ -323,6 +329,15 @@ onMounted(loadProfile);
   font-size: 12px;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.profile-social-link {
+  text-decoration: none;
+}
+
+.profile-social-link:hover {
+  color: #dd4a86;
+  text-decoration: underline;
 }
 
 .profile-tags {

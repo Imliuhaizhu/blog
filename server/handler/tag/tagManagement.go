@@ -24,19 +24,37 @@ func (adminHandler) List(c *gin.Context) {
 		helper.Error(c, 1, "查询参数格式不正确")
 		return
 	}
-	list := make([]api.TagListItem, 0)
-	query := dao.Db.Table(model.TableNameTag + " AS t").
-		Select("t.id, t.name, COUNT(at.article_id) AS article_count").
-		Joins("LEFT JOIN " + model.TableNameArticleTag + " AS at ON at.tag_id = t.id").
-		Group("t.id, t.name").
-		Order("t.id ASC")
+	tags := make([]model.Tag, 0)
+	query := dao.Db.Model(&model.Tag{})
 	if keyword := strings.TrimSpace(req.Keyword); keyword != "" {
 		// 与文章列表一致：LIKE 中的 % 与 _ 会被当作通配符。
-		query = query.Where("t.name LIKE ?", "%"+keyword+"%")
+		query = query.Where("name LIKE ?", "%"+keyword+"%")
 	}
-	if err := query.Scan(&list).Error; err != nil {
+	if err := query.Order("id ASC").Find(&tags).Error; err != nil {
 		helper.Error(c, 1, "获取标签列表失败")
 		return
+	}
+
+	// 统计每个标签被多少篇文章引用（标签 ID 保存在 article.tag_ids JSON 中）。
+	var articles []model.Article
+	if err := dao.Db.Model(&model.Article{}).Select("tag_ids").Find(&articles).Error; err != nil {
+		helper.Error(c, 1, "获取标签列表失败")
+		return
+	}
+	counts := make(map[int64]int64)
+	for _, article := range articles {
+		for _, tagID := range article.TagIDList() {
+			counts[tagID]++
+		}
+	}
+
+	list := make([]api.TagListItem, 0, len(tags))
+	for _, item := range tags {
+		list = append(list, api.TagListItem{
+			ID:           item.ID,
+			Name:         item.Name,
+			ArticleCount: counts[item.ID],
+		})
 	}
 	helper.Success(c, api.TagListResp{List: list}, "获取标签列表成功")
 }
@@ -145,8 +163,8 @@ func (adminHandler) Delete(c *gin.Context) {
 	}
 
 	var articleCount int64
-	if err := dao.Db.Model(&model.ArticleTag{}).
-		Where("tag_id = ?", id).
+	if err := dao.Db.Model(&model.Article{}).
+		Where("JSON_CONTAINS(tag_ids, ?)", model.JSONContainsArg(id)).
 		Count(&articleCount).Error; err != nil {
 		helper.Error(c, 1, "校验文章引用失败，请稍后重试")
 		return

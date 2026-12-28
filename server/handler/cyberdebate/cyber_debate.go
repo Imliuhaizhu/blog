@@ -176,7 +176,7 @@ func (handler) StartCyberDebate(c *gin.Context) {
 		helper.Error(c, 1, "读取比赛失败")
 		return
 	}
-	if info.UID != d.UserID && info.Role != 1 {
+	if info.UID != d.UserID && !info.IsAdmin {
 		helper.Error(c, http.StatusForbidden, "无权操作这场比赛")
 		return
 	}
@@ -243,7 +243,7 @@ func (handler) StopCyberDebate(c *gin.Context) {
 		helper.Error(c, 1, "读取比赛失败")
 		return
 	}
-	if info.UID != d.UserID && info.Role != 1 {
+	if info.UID != d.UserID && !info.IsAdmin {
 		helper.Error(c, http.StatusForbidden, "无权操作这场比赛")
 		return
 	}
@@ -273,7 +273,7 @@ func (handler) DeleteCyberDebate(c *gin.Context) {
 		helper.Error(c, 1, "读取比赛失败")
 		return
 	}
-	if info.UID != d.UserID && info.Role != 1 {
+	if info.UID != d.UserID && !info.IsAdmin {
 		helper.Error(c, http.StatusForbidden, "无权操作这场比赛")
 		return
 	}
@@ -389,7 +389,7 @@ func writeSSE(c *gin.Context, evt StreamEvent) bool {
 
 func viewerIdentity(c *gin.Context) (int64, bool) {
 	if info, ok := auth.Get(c); ok {
-		return info.UID, info.Role == 1
+		return info.UID, info.IsAdmin
 	}
 	return 0, false
 }

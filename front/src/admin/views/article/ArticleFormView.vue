@@ -22,11 +22,11 @@ import {
   aiAssistArticle,
   createAdminArticle,
   fetchAdminArticle,
+  fetchArticleAIPrompts,
   updateAdminArticle,
   uploadArticleImage,
 } from "../../api/article";
 import { fetchCategories } from "../../api/category";
-import { fetchAdminConfigs } from "../../api/config";
 import { createAdminTag, fetchTags } from "../../api/tag";
 import { buildCategoryOptions } from "../../utils/category";
 import { siteConfig } from "../../utils/siteConfig";
@@ -323,15 +323,10 @@ async function runAIAssist(mode, prompt = "") {
 
 async function loadArticlePrompt(mode) {
   try {
-    const data = await fetchAdminConfigs({ groupName: "ai_review" });
-    const configName =
-      mode === "complete"
-        ? "ai.article_complete_prompt"
-        : "ai.article_polish_prompt";
-    const item = (data?.list ?? []).find(
-      (config) => config.name === configName
+    const data = await fetchArticleAIPrompts();
+    return (
+      (mode === "complete" ? data?.complete_prompt : data?.polish_prompt) ?? ""
     );
-    return item?.value ?? "";
   } catch {
     return "";
   }

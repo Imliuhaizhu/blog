@@ -3,6 +3,7 @@ package chat
 import (
 	api "blog/api/chat"
 	"blog/dao/auth"
+	"blog/dao/authstate"
 	"blog/helper"
 	"errors"
 	"fmt"
@@ -87,7 +88,7 @@ func (handler) AdminKick(c *gin.Context) {
 		return
 	}
 	// 递增 token_version 使旧 JWT 立即失效，防止被踢用户直接拿原令牌重连。
-	if err := IncrementTokenVersion(req.UserID); err != nil {
+	if err := authstate.IncrementTokenVersion(req.UserID); err != nil {
 		log.Printf("踢下线时递增 token_version 失败 user=%d: %v", req.UserID, err)
 		helper.Error(c, 1, "操作失败，请稍后重试")
 		return
@@ -281,50 +282,17 @@ func (handler) AdminListMessages(c *gin.Context) {
 	if req.UserID < 0 {
 		req.UserID = 0
 	}
+	// 仅有用户管理权限的调用方只能按用户维度查看发言记录。
+	if !auth.HasPermission(c, "chat:list") && req.UserID <= 0 {
+		helper.Error(c, 1, "请指定要查看的用户")
+		return
+	}
 	items, total, err := ListAdminMessages(req.Keyword, status, req.UserID, req.Page, req.PageSize)
 	if err != nil {
 		helper.Error(c, 1, "加载聊天消息失败")
 		return
 	}
 	helper.Success(c, api.AdminListMessagesResp{
-		List:     items,
-		Total:    total,
-		Page:     req.Page,
-		PageSize: req.PageSize,
-	}, "ok")
-}
-
-// AdminListUsers 后台全部用户列表：GET /api/admin/chat/users?page=1&pageSize=10&keyword=&status=
-func (handler) AdminListUsers(c *gin.Context) {
-	var req api.AdminListUsersReq
-	req.Page, _ = strconv.Atoi(strings.TrimSpace(c.Query("page")))
-	if req.Page < 1 {
-		req.Page = 1
-	}
-	req.PageSize, _ = strconv.Atoi(strings.TrimSpace(c.Query("pageSize")))
-	if req.PageSize <= 0 {
-		req.PageSize = 10
-	}
-	if req.PageSize > 100 {
-		req.PageSize = 100
-	}
-	status := int8(-1)
-	req.Status = strings.TrimSpace(c.Query("status"))
-	if req.Status != "" {
-		value, err := strconv.Atoi(req.Status)
-		if err != nil || value < -1 || value > 2 {
-			helper.Error(c, 1, "status 参数不合法")
-			return
-		}
-		status = int8(value)
-	}
-	req.Keyword = strings.TrimSpace(c.Query("keyword"))
-	items, total, err := ListAdminUsers(req.Keyword, status, req.Page, req.PageSize)
-	if err != nil {
-		helper.Error(c, 1, "加载用户列表失败")
-		return
-	}
-	helper.Success(c, api.AdminListUsersResp{
 		List:     items,
 		Total:    total,
 		Page:     req.Page,

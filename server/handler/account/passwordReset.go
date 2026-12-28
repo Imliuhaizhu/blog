@@ -3,6 +3,7 @@ package account
 import (
 	api "blog/api/account"
 	"blog/dao"
+	"blog/dao/authstate"
 	"blog/dao/model"
 	"blog/handler/chat"
 	"blog/helper"
@@ -66,7 +67,7 @@ func (handler) ResetPassword(c *gin.Context) {
 		helper.Error(c, 1, "重置密码失败，请稍后重试")
 		return
 	}
-	if err := chat.IncrementTokenVersion(user.ID); err != nil {
+	if err := authstate.IncrementTokenVersion(user.ID); err != nil {
 		log.Printf("重置密码后递增 token_version 失败 user_id=%d: %v", user.ID, err)
 	}
 	uid := user.ID

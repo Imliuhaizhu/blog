@@ -1,5 +1,5 @@
 <script setup>
-import { h, onMounted, reactive, ref } from "vue";
+import { computed, h, onMounted, reactive, ref } from "vue";
 import {
   NButton,
   NCard,
@@ -8,6 +8,7 @@ import {
   NFormItem,
   NInput,
   NModal,
+  NPagination,
   NPopconfirm,
   NSpace,
   useMessage,
@@ -19,12 +20,20 @@ import {
   updateAdminTag,
 } from "../../api/tag";
 
+const PAGE_SIZE = 10;
+
 const message = useMessage();
 
 const list = ref([]);
+const page = ref(1);
 const loading = ref(false);
 const keyword = ref("");
 const stats = ref({ total: 0, articles: 0 });
+
+const pagedList = computed(() => {
+  const start = (page.value - 1) * PAGE_SIZE;
+  return list.value.slice(start, start + PAGE_SIZE);
+});
 
 const modalVisible = ref(false);
 const saving = ref(false);
@@ -91,6 +100,10 @@ async function loadTags() {
   try {
     const tagData = await fetchAdminTags(keyword.value.trim());
     list.value = tagData.list ?? [];
+    const maxPage = Math.max(1, Math.ceil(list.value.length / PAGE_SIZE));
+    if (page.value > maxPage) {
+      page.value = maxPage;
+    }
   } catch (err) {
     message.error(err.message);
     list.value = [];
@@ -113,12 +126,18 @@ async function loadStats() {
 }
 
 function search() {
+  page.value = 1;
   loadTags();
 }
 
 function reset() {
   keyword.value = "";
+  page.value = 1;
   loadTags();
+}
+
+function changePage(targetPage) {
+  page.value = targetPage;
 }
 
 function openCreate() {
@@ -215,12 +234,22 @@ onMounted(() => {
     <n-data-table
       size="small"
       :columns="columns"
-      :data="list"
+      :data="pagedList"
       :loading="loading"
       :row-key="(row) => row.id"
       :single-line="false"
       :scroll-x="700"
+      :pagination="false"
     />
+
+    <div v-if="list.length > PAGE_SIZE" class="table-footer">
+      <n-pagination
+        :page="page"
+        :page-size="PAGE_SIZE"
+        :item-count="list.length"
+        @update:page="changePage"
+      />
+    </div>
 
     <n-modal
       v-model:show="modalVisible"

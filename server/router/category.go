@@ -2,6 +2,7 @@ package router
 
 import (
 	"blog/handler/category"
+	"blog/middleware"
 
 	"github.com/gin-gonic/gin"
 )
@@ -12,8 +13,8 @@ func registerCategory(r *gin.Engine, admin *gin.RouterGroup) {
 	r.GET("/get_category_list", category.Front.GetCategoryList)
 
 	// 后台分类管理。
-	admin.GET("/category/list", category.Admin.List)
-	admin.POST("/category", category.Admin.Create)
-	admin.PUT("/category/:id", category.Admin.Update)
-	admin.DELETE("/category/:id", category.Admin.Delete)
+	admin.GET("/category/list", middleware.RequirePermission("category:list"), category.Admin.List)
+	admin.POST("/category", middleware.RequirePermission("category:create"), category.Admin.Create)
+	admin.PUT("/category/:id", middleware.RequirePermission("category:update"), category.Admin.Update)
+	admin.DELETE("/category/:id", middleware.RequirePermission("category:delete"), category.Admin.Delete)
 }

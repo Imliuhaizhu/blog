@@ -23,14 +23,26 @@ type ConfigItem struct {
 
 // AdminConfigListReq 是后台配置列表查询参数。
 type AdminConfigListReq struct {
+	Page      int    `form:"page" description:"页码，从 1 开始，默认 1"`
+	PageSize  int    `form:"page_size" description:"每页条数，默认 10，最大 10"`
 	Keyword   string `form:"keyword" description:"配置名模糊搜索关键字"`
 	GroupName string `form:"group_name" description:"配置分组精确筛选"`
 }
 
 // ConfigListResp 是后台配置列表接口的响应数据。
 type ConfigListResp struct {
-	List   []ConfigItem `json:"list" description:"配置项列表"`
+	List   []ConfigItem `json:"list" description:"当前页配置项列表"`
+	Total  int          `json:"total" description:"符合筛选条件的配置总数"`
 	Groups []string     `json:"groups" description:"全部配置分组名列表"`
+}
+
+// AdminConfigStatsReq 无请求参数。
+type AdminConfigStatsReq struct{}
+
+// ConfigStatsResp 是后台配置统计接口的响应数据。
+type ConfigStatsResp struct {
+	Total  int `json:"total" description:"配置总数"`
+	Groups int `json:"groups" description:"配置分组数"`
 }
 
 // SiteConfigResp 是可公开的站点基础配置与前台限制参数。

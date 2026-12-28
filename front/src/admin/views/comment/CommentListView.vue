@@ -1,5 +1,5 @@
 <script setup>
-import { computed, h, onBeforeUnmount, onMounted, ref } from "vue";
+import { h, onMounted, ref } from "vue";
 import {
   NButton,
   NCard,
@@ -13,7 +13,6 @@ import {
   NSelect,
   NSpace,
   NTag,
-  useDialog,
   useMessage,
 } from "naive-ui";
 import {
@@ -22,18 +21,14 @@ import {
   fetchAdminCommentStats,
   fetchAdminComments,
   reReviewAdminComment,
-  reReviewPendingAdminComments,
   updateAdminCommentReason,
   updateAdminCommentStatus,
 } from "../../api/comment";
 
 const FRONT_URL = (import.meta.env.VITE_FRONT_URL || "").replace(/\/+$/, "");
 const PAGE_SIZE = 10;
-const REVIEW_POLL_INTERVAL = 1500;
-const REVIEW_POLL_MAX_TRIES = 20;
 
 const message = useMessage();
-const dialog = useDialog();
 
 const list = ref([]);
 const total = ref(0);
@@ -55,7 +50,6 @@ const stats = ref({
 });
 const reviewModalVisible = ref(false);
 const reviewTarget = ref(null);
-const reviewMode = ref("ai");
 const reviewSubmitting = ref(false);
 const actionModalVisible = ref(false);
 const actionTarget = ref(null);
@@ -69,15 +63,6 @@ const batchAction = ref("approve");
 const batchReasonMode = ref("keep");
 const batchReason = ref("");
 const batchSubmitting = ref(false);
-const reviewingIds = ref([]);
-const reReviewingPending = ref(false);
-let reviewPollTimer = null;
-let reviewPollToken = 0;
-
-// 评论状态为待审（status=0）的总数：待审阅 + 审阅存疑 + 审阅失败。
-const pendingTotal = computed(
-  () => stats.value.pending + stats.value.doubtful + stats.value.review_failed
-);
 
 const statusOptions = [
   { label: "待审", value: 0 },
@@ -120,11 +105,7 @@ function renderAI(row) {
     2: { text: "审阅存疑", type: "warning" },
     3: { text: "审阅失败", type: "error" },
   };
-  const isReviewing =
-    reviewingIds.value.includes(row.id) && row.status === 0 && row.ai_status === 0;
-  const info = isReviewing
-    ? { text: "AI 审阅中", type: "info" }
-    : map[row.ai_status] || map[0];
+  const info = map[row.ai_status] || map[0];
   const children = [
     h(
       NTag,
@@ -195,9 +176,7 @@ function renderActions(row) {
         text: true,
         type: "primary",
         size: "small",
-        loading:
-          actingKey.value === `${row.id}:review` ||
-          reviewingIds.value.includes(row.id),
+        loading: actingKey.value === `${row.id}:review`,
         onClick: () => openReview(row),
       },
       { default: () => "重新审阅" }
@@ -371,73 +350,6 @@ async function refreshAfterAction(keepSelection = false, silent = false) {
   ]);
 }
 
-function stopReviewPolling() {
-  reviewPollToken += 1;
-  if (reviewPollTimer) {
-    clearTimeout(reviewPollTimer);
-    reviewPollTimer = null;
-  }
-}
-
-// AI 审阅在后台异步执行，提交后轮询列表与统计，直到评论都离开待审/待审阅或超时。
-function startReviewPolling(commentIds) {
-  stopReviewPolling();
-  const ids = Array.isArray(commentIds) ? commentIds : [commentIds];
-  if (!ids.length) {
-    return;
-  }
-  const token = reviewPollToken;
-  const maxTries = Math.max(
-    REVIEW_POLL_MAX_TRIES,
-    Math.ceil(ids.length / 2) + 10
-  );
-  reviewingIds.value = [...ids];
-  let tries = 0;
-  const poll = async () => {
-    if (token !== reviewPollToken) {
-      return;
-    }
-    tries += 1;
-    await refreshAfterAction(true, true);
-    if (token !== reviewPollToken) {
-      return;
-    }
-    const unfinished = ids.filter((id) => {
-      const row = list.value.find((item) => item.id === id);
-      return row && row.status === 0 && row.ai_status === 0;
-    });
-    reviewingIds.value = [...unfinished];
-    if (unfinished.length && tries < maxTries) {
-      reviewPollTimer = setTimeout(poll, REVIEW_POLL_INTERVAL);
-      return;
-    }
-    stopReviewPolling();
-    if (unfinished.length) {
-      message.warning(
-        ids.length > 1
-          ? "部分评论 AI 审阅超时，请稍后刷新查看结果"
-          : "AI 审阅超时，请稍后刷新查看结果"
-      );
-      return;
-    }
-    if (ids.length > 1) {
-      message.success(`AI 审阅完成，已更新 ${ids.length} 条评论`);
-      return;
-    }
-    const row = list.value.find((item) => item.id === ids[0]);
-    if (!row) {
-      message.success("AI 审阅已完成");
-    } else if (row.status === 1) {
-      message.success("AI 审阅完成：评论已通过");
-    } else if (row.status === 2) {
-      message.warning("AI 审阅完成：评论已驳回");
-    } else {
-      message.info("AI 审阅完成，请人工复核");
-    }
-  };
-  reviewPollTimer = setTimeout(poll, 600);
-}
-
 function openActionModal(row, status) {
   actionTarget.value = row;
   actionStatus.value = status;
@@ -493,7 +405,6 @@ async function confirmAction() {
 
 function openReview(row) {
   reviewTarget.value = row;
-  reviewMode.value = "ai";
   reviewModalVisible.value = true;
 }
 
@@ -502,74 +413,18 @@ async function confirmReview() {
     return;
   }
   const target = reviewTarget.value;
-  const mode = reviewMode.value;
   reviewSubmitting.value = true;
   actingKey.value = `${target.id}:review`;
-  const isAI = mode === "ai";
   try {
-    await reReviewAdminComment(target.id, mode);
+    await reReviewAdminComment(target.id);
     reviewModalVisible.value = false;
-    if (isAI) {
-      reviewingIds.value = [...reviewingIds.value, target.id];
-      message.success("已提交 AI 审阅，正在审阅中...");
-    } else {
-      message.success("已转入人工审阅");
-    }
+    message.success("已转入人工审阅");
     await refreshAfterAction();
-    if (isAI) {
-      startReviewPolling([target.id]);
-    }
   } catch (err) {
     message.error(err.message);
   } finally {
     reviewSubmitting.value = false;
     actingKey.value = "";
-  }
-}
-
-function onReReviewPending() {
-  if (reReviewingPending.value) {
-    return;
-  }
-  const count = pendingTotal.value;
-  if (!count) {
-    message.info("当前没有待审核的评论");
-    return;
-  }
-  dialog.warning({
-    title: "AI 一键重新审核",
-    content: `将把 ${count} 条待审核评论全部重置并提交 AI 重新审阅，是否继续？`,
-    positiveText: "开始审核",
-    negativeText: "取消",
-    maskClosable: false,
-    onPositiveClick: () => {
-      submitPendingReview();
-    },
-  });
-}
-
-async function submitPendingReview() {
-  if (reReviewingPending.value) {
-    return;
-  }
-  reReviewingPending.value = true;
-  try {
-    const data = await reReviewPendingAdminComments();
-    const ids = data?.ids ?? [];
-    const count = data?.count ?? ids.length;
-    if (!count) {
-      message.info("当前没有待审核的评论");
-      await refreshAfterAction();
-      return;
-    }
-    message.success(`已提交 ${count} 条评论进行 AI 审阅，正在审阅中...`);
-    reviewingIds.value = [...new Set([...reviewingIds.value, ...ids])];
-    await refreshAfterAction(true);
-    startReviewPolling(ids);
-  } catch (err) {
-    message.error(err.message);
-  } finally {
-    reReviewingPending.value = false;
   }
 }
 
@@ -658,26 +513,10 @@ onMounted(() => {
   loadComments(1);
   loadStats();
 });
-
-onBeforeUnmount(() => {
-  stopReviewPolling();
-});
 </script>
 
 <template>
   <n-card title="评论列表">
-    <template #header-extra>
-      <n-button
-        type="primary"
-        :loading="reReviewingPending"
-        :disabled="reReviewingPending || pendingTotal === 0"
-        @click="onReReviewPending"
-      >
-        AI 一键重新审核待审评论
-        <template v-if="pendingTotal > 0">（{{ pendingTotal }}）</template>
-      </n-button>
-    </template>
-
     <div class="page-stats">
       <div class="stat-card">
         <span class="stat-label">待审阅评论</span>
@@ -813,16 +652,9 @@ onBeforeUnmount(() => {
       </template>
       <div class="review-mode">
         <p class="review-target-label">审阅方式</p>
-        <n-radio-group v-model:value="reviewMode">
-          <n-space vertical>
-            <n-radio value="ai">
-              AI 重新审阅：重置为待审并再次调用 AI 判定
-            </n-radio>
-            <n-radio value="manual">
-              人工审阅：不调用 AI，转为待审状态由管理员通过或驳回
-            </n-radio>
-          </n-space>
-        </n-radio-group>
+        <p class="review-manual-tip">
+          人工审阅：不调用 AI，评论将重置为待审状态，由管理员通过或驳回
+        </p>
       </div>
       <template #footer>
         <n-space justify="end">
@@ -970,6 +802,13 @@ onBeforeUnmount(() => {
 
 .review-mode {
   margin-top: 14px;
+}
+
+.review-manual-tip {
+  margin: 0;
+  color: #4c3b50;
+  font-size: 13px;
+  line-height: 1.6;
 }
 
 .batch-bar {

@@ -15,6 +15,7 @@ type CommentItem struct {
 	ArticleID int64     `json:"article_id" description:"所属文章 ID"`
 	UserID    int64     `json:"user_id" description:"评论用户 ID"`
 	Nickname  string    `json:"nickname" description:"评论用户昵称"`
+	Identity  string    `json:"identity" description:"评论用户对外展示的身份标识，空表示无"`
 	Avatar    string    `json:"avatar" description:"评论用户头像地址"`
 	Content   string    `json:"content" description:"评论正文"`
 	CreatedAt time.Time `json:"created_at" description:"评论发布时间"`
@@ -129,25 +130,14 @@ type AdminCommentBatchResp struct {
 	Status int8  `json:"status,omitempty" description:"批量审核后的目标状态（仅通过/驳回时返回）"`
 }
 
-// AdminCommentReReviewPendingReq 无请求参数。
-type AdminCommentReReviewPendingReq struct{}
-
-// AdminCommentReReviewPendingResp 是批量重新提交审阅响应。
-type AdminCommentReReviewPendingResp struct {
-	Count int     `json:"count" description:"提交重新审阅的评论数量"`
-	IDs   []int64 `json:"ids" description:"提交重新审阅的评论 ID 列表"`
-}
-
-// AdminCommentReReviewReq 是重新审阅评论的请求体。
+// AdminCommentReReviewReq 是重新审阅评论的请求参数，评论 ID 来自路径参数。
 type AdminCommentReReviewReq struct {
-	ID   int64  `json:"-" description:"评论 ID（来自路径参数）"`
-	Mode string `json:"mode" description:"审阅方式：ai 重新 AI 审阅，manual 转入人工审阅"`
+	ID int64 `json:"-" description:"评论 ID（来自路径参数）"`
 }
 
 // AdminCommentReReviewResp 是重新审阅评论响应。
 type AdminCommentReReviewResp struct {
-	ID   int64  `json:"id" description:"评论 ID"`
-	Mode string `json:"mode" description:"实际执行的审阅方式"`
+	ID int64 `json:"id" description:"评论 ID"`
 }
 
 // AdminCommentDeleteReq 是后台删除评论请求。

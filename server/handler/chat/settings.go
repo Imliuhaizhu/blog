@@ -36,6 +36,7 @@ const (
 	KeyMaxMuteMinutes           = "chat.max_mute_minutes"
 	KeyMaxBanHours              = "chat.max_ban_hours"
 	KeyBanReasonMaxLength       = "chat.ban_reason_max_length"
+	KeyGlobalMuted              = "chat.global_muted"
 	defaultMaxConnectionsPerIP  = 10
 	defaultLoginMaxFailures     = 8
 	defaultLoginFailWindow      = 5 * time.Minute
@@ -181,6 +182,7 @@ func EnsureDefaults() error {
 		{Name: KeyMaxMuteMinutes, Value: strconv.Itoa(s.MaxMuteMinutes), GroupName: ConfigGroup},
 		{Name: KeyMaxBanHours, Value: strconv.Itoa(s.MaxBanHours), GroupName: ConfigGroup},
 		{Name: KeyBanReasonMaxLength, Value: strconv.Itoa(s.BanReasonMaxLength), GroupName: ConfigGroup},
+		{Name: KeyGlobalMuted, Value: `{"global_muted":false,"updated_by":0,"updated_at":""}`, GroupName: ConfigGroup},
 	}
 	return dao.EnsureConfigDefaults(defaults)
 }

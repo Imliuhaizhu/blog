@@ -43,15 +43,8 @@ export function updateAdminCommentReason(id, reason) {
   });
 }
 
-export function reReviewAdminComment(id, mode = "ai") {
-  return request(`/admin/comment/${id}/review`, {
-    method: "POST",
-    body: { mode },
-  });
-}
-
-export function reReviewPendingAdminComments() {
-  return request("/admin/comment/review-pending", { method: "POST" });
+export function reReviewAdminComment(id) {
+  return request(`/admin/comment/${id}/review`, { method: "POST" });
 }
 
 export function batchAdminComments({ ids, action, reason = "" }) {

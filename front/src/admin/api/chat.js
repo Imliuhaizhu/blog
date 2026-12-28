@@ -67,26 +67,6 @@ export function fetchAdminChatUserComments(userId, limit = 30) {
   return request(`/admin/chat/user-comments?${params.toString()}`);
 }
 
-export function fetchAdminChatUsers({
-  page = 1,
-  pageSize = 10,
-  keyword = "",
-  status = -1,
-} = {}) {
-  const params = new URLSearchParams({
-    page: String(page),
-    pageSize: String(pageSize),
-  });
-  const trimmed = keyword.trim();
-  if (trimmed) {
-    params.set("keyword", trimmed);
-  }
-  if (status !== null && status !== undefined && status !== -1) {
-    params.set("status", String(status));
-  }
-  return request(`/admin/chat/users?${params.toString()}`);
-}
-
 export function deleteAdminChatMessage(id) {
   return request(`/admin/messages/${id}`, { method: "DELETE" });
 }

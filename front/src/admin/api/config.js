@@ -1,7 +1,12 @@
 import { request } from "./request";
 
-export function fetchAdminConfigs({ keyword = "", groupName = "" } = {}) {
-  const params = new URLSearchParams();
+export function fetchAdminConfigs({
+  page = 1,
+  pageSize = 10,
+  keyword = "",
+  groupName = "",
+} = {}) {
+  const params = new URLSearchParams({ page, page_size: pageSize });
   const trimmed = keyword.trim();
   if (trimmed) {
     params.set("keyword", trimmed);
@@ -9,8 +14,11 @@ export function fetchAdminConfigs({ keyword = "", groupName = "" } = {}) {
   if (groupName) {
     params.set("group_name", groupName);
   }
-  const query = params.toString();
-  return request(`/admin/config/list${query ? `?${query}` : ""}`);
+  return request(`/admin/config/list?${params.toString()}`);
+}
+
+export function fetchAdminConfigStats() {
+  return request("/admin/config/stats");
 }
 
 export function createAdminConfig(payload) {

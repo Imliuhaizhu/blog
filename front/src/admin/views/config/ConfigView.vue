@@ -8,6 +8,7 @@ import {
   NFormItem,
   NInput,
   NModal,
+  NPagination,
   NPopconfirm,
   NSelect,
   NSpace,
@@ -17,12 +18,17 @@ import {
   createAdminConfig,
   deleteAdminConfig,
   fetchAdminConfigs,
+  fetchAdminConfigStats,
   updateAdminConfig,
 } from "../../api/config";
+
+const PAGE_SIZE = 10;
 
 const message = useMessage();
 
 const list = ref([]);
+const total = ref(0);
+const page = ref(1);
 const groups = ref([]);
 const loading = ref(false);
 const keyword = ref("");
@@ -99,18 +105,23 @@ const columns = [
   },
 ];
 
-async function loadConfigs() {
+async function loadConfigs(targetPage = 1) {
+  page.value = targetPage;
   loading.value = true;
   try {
     const data = await fetchAdminConfigs({
+      page: targetPage,
+      pageSize: PAGE_SIZE,
       keyword: keyword.value,
       groupName: groupFilter.value || "",
     });
     list.value = data.list ?? [];
+    total.value = data.total ?? 0;
     groups.value = data.groups ?? [];
   } catch (err) {
     message.error(err.message);
     list.value = [];
+    total.value = 0;
   } finally {
     loading.value = false;
   }
@@ -118,10 +129,10 @@ async function loadConfigs() {
 
 async function loadStats() {
   try {
-    const data = await fetchAdminConfigs({ keyword: "", groupName: "" });
+    const data = await fetchAdminConfigStats();
     stats.value = {
-      total: (data.list ?? []).length,
-      groups: (data.groups ?? []).length,
+      total: data.total ?? 0,
+      groups: data.groups ?? 0,
     };
   } catch {
     // 统计加载失败不影响配置列表使用
@@ -129,13 +140,13 @@ async function loadStats() {
 }
 
 function search() {
-  loadConfigs();
+  loadConfigs(1);
 }
 
 function reset() {
   keyword.value = "";
   groupFilter.value = null;
-  loadConfigs();
+  loadConfigs(1);
 }
 
 function openCreate() {
@@ -185,7 +196,7 @@ async function submit() {
       message.success("新增配置成功");
     }
     modalVisible.value = false;
-    await Promise.all([loadConfigs(), loadStats()]);
+    await Promise.all([loadConfigs(page.value), loadStats()]);
   } catch (err) {
     message.error(err.message);
   } finally {
@@ -201,7 +212,9 @@ async function removeConfig(item) {
   try {
     await deleteAdminConfig(item.id);
     message.success("删除配置成功");
-    await Promise.all([loadConfigs(), loadStats()]);
+    const nextPage =
+      list.value.length === 1 && page.value > 1 ? page.value - 1 : page.value;
+    await Promise.all([loadConfigs(nextPage), loadStats()]);
   } catch (err) {
     message.error(err.message);
   } finally {
@@ -252,6 +265,7 @@ onMounted(() => {
     </n-space>
 
     <n-data-table
+      remote
       size="small"
       :columns="columns"
       :data="list"
@@ -259,7 +273,17 @@ onMounted(() => {
       :row-key="(row) => row.id"
       :single-line="false"
       :scroll-x="1200"
+      :pagination="false"
     />
+
+    <div v-if="total > 0" class="table-footer">
+      <n-pagination
+        :page="page"
+        :page-size="PAGE_SIZE"
+        :item-count="total"
+        @update:page="loadConfigs"
+      />
+    </div>
 
     <n-modal
       v-model:show="modalVisible"

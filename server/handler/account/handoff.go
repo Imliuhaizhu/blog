@@ -27,11 +27,11 @@ var handoffStore = struct {
 	tickets map[string]handoffTicket
 }{tickets: make(map[string]handoffTicket)}
 
-// CreateHandoffTicket 为当前登录管理员签发一次性后台登录票据。
-// 请求示例：POST /admin/handoff/ticket（需要管理员 Authorization: Bearer <token>）
+// CreateHandoffTicket 为当前拥有后台权限的用户签发一次性后台登录票据。
+// 请求示例：POST /admin/handoff/ticket（需要后台权限 Authorization: Bearer <token>）
 func (handler) CreateHandoffTicket(c *gin.Context) {
 	info, ok := auth.Get(c)
-	if !ok || info.Role != 1 {
+	if !ok || !(info.IsAdmin || len(info.Permissions) > 0) {
 		helper.Error(c, http.StatusForbidden, "需要管理员权限")
 		return
 	}
@@ -49,11 +49,16 @@ func (handler) CreateHandoffTicket(c *gin.Context) {
 	}
 
 	var u model.User
-	if err := dao.Db.Select("id, nickname, role").First(&u, info.UID).Error; err != nil {
+	if err := dao.Db.Select("id, nickname").First(&u, info.UID).Error; err != nil {
 		helper.Error(c, 1, "用户不存在")
 		return
 	}
-	if u.Role != 1 {
+	access, err := loadAccountAccess(u.ID)
+	if err != nil {
+		helper.Error(c, 1, "生成登录票据失败，请稍后重试")
+		return
+	}
+	if !access.HasAdminAccess {
 		helper.Error(c, http.StatusForbidden, "需要管理员权限")
 		return
 	}
@@ -74,10 +79,13 @@ func (handler) CreateHandoffTicket(c *gin.Context) {
 	}
 	handoffStore.tickets[ticket] = handoffTicket{
 		resp: api.HandoffExchangeResp{
-			ID:       u.ID,
-			Token:    token,
-			Nickname: u.Nickname,
-			Role:     u.Role,
+			ID:             u.ID,
+			Token:          token,
+			Nickname:       u.Nickname,
+			Role:           access.Role,
+			IsAdmin:        access.IsAdmin,
+			Permissions:    access.Permissions,
+			HasAdminAccess: access.HasAdminAccess,
 		},
 		expiresAt: now.Add(ttl),
 	}

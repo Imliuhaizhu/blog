@@ -5,6 +5,7 @@ import (
 	"blog/config"
 	"blog/dao"
 	"blog/dao/auth"
+	"blog/dao/authstate"
 	"blog/dao/model"
 	"blog/handler/chat"
 	"blog/helper"
@@ -53,8 +54,8 @@ func (handler) Login(c *gin.Context) {
 	}
 	chat.ClearLoginFailures(clientIP, emailHash)
 
-	currentVer := chat.GetTokenVersion(u.ID)
-	if status, msg := chat.CheckAuthState(u.ID, currentVer); status != 0 {
+	currentVer := authstate.GetTokenVersion(u.ID)
+	if status, msg := authstate.Check(u.ID, currentVer); status != 0 {
 		if status == http.StatusForbidden {
 			chat.RecordAudit(u.ID, "login_blocked", "user", &u.ID, map[string]any{"reason": msg}, clientIP)
 			helper.Error(c, http.StatusForbidden, msg)
@@ -71,11 +72,13 @@ func (handler) Login(c *gin.Context) {
 	jwtSecret := config.GetJWTSecret()
 	expireHours := JWTExpireHours()
 	now := time.Now()
+	access, err := loadAccountAccess(u.ID)
+	if err != nil {
+		helper.Error(c, 1, "登录失败，请稍后重试")
+		return
+	}
 	claims := auth.Claims{
-		LoginInfo: auth.LoginInfo{
-			UID:  u.ID,
-			Role: u.Role,
-		},
+		UID:       u.ID,
 		Ver:       currentVer,
 		ExpiresAt: jwt.NewNumericDate(now.Add(time.Duration(expireHours) * time.Hour)),
 		IssuedAt:  jwt.NewNumericDate(now),
@@ -90,10 +93,13 @@ func (handler) Login(c *gin.Context) {
 	chat.RecordAudit(uid, "login", "user", &uid, map[string]any{"account": maskAccount(emailHash)}, clientIP)
 
 	helper.Success(c, api.LoginResp{
-		ID:       u.ID,
-		Token:    signedToken,
-		Nickname: u.Nickname,
-		Role:     u.Role,
+		ID:             u.ID,
+		Token:          signedToken,
+		Nickname:       u.Nickname,
+		Role:           access.Role,
+		IsAdmin:        access.IsAdmin,
+		Permissions:    access.Permissions,
+		HasAdminAccess: access.HasAdminAccess,
 	}, "登录成功")
 }
 

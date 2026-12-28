@@ -8,10 +8,13 @@ type LoginReq struct {
 
 // LoginResp 是登录成功后返回的数据。
 type LoginResp struct {
-	ID       int64  `json:"id" description:"用户 ID，即系统生成的十位账号"`
-	Token    string `json:"token" description:"登录成功后签发的 JWT 令牌"`
-	Nickname string `json:"nickname" description:"用户昵称"`
-	Role     int32  `json:"role" description:"用户角色：0 读者，1 管理员"`
+	ID             int64    `json:"id" description:"用户 ID，即系统生成的十位账号"`
+	Token          string   `json:"token" description:"登录成功后签发的 JWT 令牌"`
+	Nickname       string   `json:"nickname" description:"用户昵称"`
+	Role           int32    `json:"role" description:"兼容字段：1 表示内置超级管理员，其余为 0"`
+	IsAdmin        bool     `json:"is_admin" description:"是否为内置超级管理员"`
+	Permissions    []string `json:"permissions" description:"当前用户拥有的后台权限码列表"`
+	HasAdminAccess bool     `json:"has_admin_access" description:"是否拥有后台访问权限（超级管理员或拥有任意后台权限）"`
 }
 
 // SendEmailCodeReq 是发送邮箱验证码的请求体。
@@ -80,10 +83,13 @@ type HandoffExchangeReq struct {
 
 // HandoffExchangeResp 是一次性票据兑换后的登录态数据。
 type HandoffExchangeResp struct {
-	ID       int64  `json:"id" description:"用户 ID"`
-	Token    string `json:"token" description:"登录 JWT 令牌"`
-	Nickname string `json:"nickname" description:"用户昵称"`
-	Role     int32  `json:"role" description:"用户角色：0 读者，1 管理员"`
+	ID             int64    `json:"id" description:"用户 ID"`
+	Token          string   `json:"token" description:"登录 JWT 令牌"`
+	Nickname       string   `json:"nickname" description:"用户昵称"`
+	Role           int32    `json:"role" description:"兼容字段：1 表示内置超级管理员，其余为 0"`
+	IsAdmin        bool     `json:"is_admin" description:"是否为内置超级管理员"`
+	Permissions    []string `json:"permissions" description:"当前用户拥有的后台权限码列表"`
+	HasAdminAccess bool     `json:"has_admin_access" description:"是否拥有后台访问权限"`
 }
 
 // CreateHandoffTicketReq 无请求参数。

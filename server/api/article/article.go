@@ -168,6 +168,15 @@ type AIAssistResp struct {
 	Content string `json:"content" description:"AI 生成或润色后的正文内容"`
 }
 
+// AIAssistPromptsReq 无请求参数。
+type AIAssistPromptsReq struct{}
+
+// AIAssistPromptsResp 是文章 AI 写作助手默认提示词的响应。
+type AIAssistPromptsResp struct {
+	CompletePrompt string `json:"complete_prompt" description:"AI 一键补全当前使用的默认提示词"`
+	PolishPrompt   string `json:"polish_prompt" description:"AI 一键润色当前使用的默认提示词"`
+}
+
 // ArticleUpsertReq 是新增和修改文章共用的请求体。
 type ArticleUpsertReq struct {
 	Title      string  `json:"title" description:"文章标题"`

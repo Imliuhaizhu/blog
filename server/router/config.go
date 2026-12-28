@@ -2,6 +2,7 @@ package router
 
 import (
 	"blog/handler/config"
+	"blog/middleware"
 
 	"github.com/gin-gonic/gin"
 )
@@ -13,8 +14,9 @@ func registerConfig(r *gin.Engine, admin *gin.RouterGroup) {
 	r.GET("/get_legal_docs", config.Front.GetLegalDocs)
 
 	// 后台配置管理。
-	admin.GET("/config/list", config.Admin.List)
-	admin.POST("/config", config.Admin.Create)
-	admin.PUT("/config/:id", config.Admin.Update)
-	admin.DELETE("/config/:id", config.Admin.Delete)
+	admin.GET("/config/list", middleware.RequirePermission("config:list"), config.Admin.List)
+	admin.GET("/config/stats", middleware.RequirePermission("config:list"), config.Admin.Stats)
+	admin.POST("/config", middleware.RequirePermission("config:update"), config.Admin.Create)
+	admin.PUT("/config/:id", middleware.RequirePermission("config:update"), config.Admin.Update)
+	admin.DELETE("/config/:id", middleware.RequirePermission("config:update"), config.Admin.Delete)
 }

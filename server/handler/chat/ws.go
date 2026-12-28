@@ -107,6 +107,8 @@ func (handler) WS(c *gin.Context) {
 	wsUser := &User{
 		ID:             user.ID,
 		Nickname:       user.Nickname,
+		Identity:       user.Identity,
+		Avatar:         user.Avatar,
 		Role:           user.Role,
 		TokenVersion:   claims.Ver,
 		RealNameStatus: user.RealNameStatus,

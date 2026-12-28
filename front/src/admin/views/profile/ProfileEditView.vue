@@ -49,7 +49,6 @@ const form = reactive({
   avatar: "",
   signature: "",
   address: "",
-  github: "",
   education: "",
   work_experience: "",
   social_accounts: [],
@@ -69,7 +68,6 @@ function fillForm(data) {
   profileStore.avatar = form.avatar;
   form.signature = data.signature || "";
   form.address = data.address || "";
-  form.github = data.github || "";
   form.education = data.education || "";
   form.work_experience = data.work_experience || "";
   form.social_accounts = (data.social_accounts || []).map((item) => ({
@@ -309,7 +307,6 @@ async function onSubmit() {
       nickname,
       signature: form.signature,
       address: form.address,
-      github: form.github,
       education: form.education,
       work_experience: form.work_experience,
       social_accounts: form.social_accounts.filter((item) => item.url.trim()),
@@ -407,22 +404,13 @@ onBeforeUnmount(() => {
             />
           </n-form-item>
 
-          <div class="field-row">
-            <n-form-item label="现居地址">
-              <n-input
-                v-model:value="form.address"
-                maxlength="100"
-                placeholder="例如：上海"
-              />
-            </n-form-item>
-            <n-form-item label="GitHub 账号">
-              <n-input
-                v-model:value="form.github"
-                maxlength="120"
-                placeholder="用户名或主页链接"
-              />
-            </n-form-item>
-          </div>
+          <n-form-item label="现居地址">
+            <n-input
+              v-model:value="form.address"
+              maxlength="100"
+              placeholder="例如：上海"
+            />
+          </n-form-item>
 
           <n-form-item label="个人履历（工作经历与就业情况）">
             <n-input
@@ -674,7 +662,7 @@ onBeforeUnmount(() => {
                 <n-input
                   v-model:value="item.url"
                   maxlength="255"
-                  placeholder="账号或主页信息，如微信号、QQ 号"
+                  placeholder="账号或主页链接，如微信号、QQ 号、GitHub 链接"
                 />
                 <n-button type="error" secondary @click="removeSocial(index)">
                   删除

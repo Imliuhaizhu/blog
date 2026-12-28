@@ -9,6 +9,7 @@ import (
 	"blog/dao/model"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var ErrNotFound = errors.New("cyber debate not found")
@@ -24,6 +25,9 @@ func decodeResult(d *model.CyberDebate) {
 }
 
 func CreateDebate(d *model.CyberDebate) error {
+	if d.MessagesJSON == "" {
+		d.MessagesJSON = "[]"
+	}
 	return dao.Db.Create(d).Error
 }
 
@@ -93,35 +97,24 @@ func CountStartedSince(userID int64, since time.Time) (int64, error) {
 	return count, err
 }
 
-// CleanupExpiredDrafts 清理 before 之前创建且从未开始的草稿及其消息。
+// CleanupExpiredDrafts 清理 before 之前创建且从未开始的草稿（消息保存在行内 JSON，随行删除）。
 func CleanupExpiredDrafts(before time.Time) (int, error) {
-	total := 0
-	for {
-		var ids []string
-		err := dao.Db.Model(&model.CyberDebate{}).
-			Where("status = ? AND created_at < ?", model.CyberDebateStatusDraft, before).
-			Limit(200).
-			Pluck("id", &ids).Error
-		if err != nil {
-			return total, err
-		}
-		if len(ids) == 0 {
-			return total, nil
-		}
-		err = dao.Db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Where("debate_id IN ?", ids).Delete(&model.CyberDebateMessage{}).Error; err != nil {
-				return err
-			}
-			return tx.Where("id IN ?", ids).Delete(&model.CyberDebate{}).Error
-		})
-		if err != nil {
-			return total, err
-		}
-		total += len(ids)
-		if len(ids) < 200 {
-			return total, nil
-		}
+	var ids []string
+	err := dao.Db.Model(&model.CyberDebate{}).
+		Where("status = ? AND created_at < ?", model.CyberDebateStatusDraft, before).
+		Limit(200).
+		Pluck("id", &ids).Error
+	if err != nil {
+		return 0, err
 	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	res := dao.Db.Where("id IN ?", ids).Delete(&model.CyberDebate{})
+	if res.Error != nil {
+		return 0, res.Error
+	}
+	return int(res.RowsAffected), nil
 }
 
 func GetDebate(id string) (*model.CyberDebate, error) {
@@ -138,18 +131,43 @@ func GetDebate(id string) (*model.CyberDebate, error) {
 }
 
 func ListMessages(debateID string) ([]model.CyberDebateMessage, error) {
-	list := make([]model.CyberDebateMessage, 0)
-	if err := dao.Db.Where("debate_id = ?", debateID).Order("id ASC").Find(&list).Error; err != nil {
+	var d model.CyberDebate
+	err := dao.Db.Select("id, messages").Where("id = ?", debateID).First(&d).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return make([]model.CyberDebateMessage, 0), nil
+	}
+	if err != nil {
 		return nil, err
 	}
-	return list, nil
+	return d.MessageList(), nil
 }
 
+// InsertMessage 把一条消息追加到比赛行的 messages JSON 中，并回填消息序号 ID。
 func InsertMessage(m *model.CyberDebateMessage) error {
 	if m.CreatedAt.IsZero() {
 		m.CreatedAt = time.Now()
 	}
-	return dao.Db.Create(m).Error
+	return dao.Db.Transaction(func(tx *gorm.DB) error {
+		var d model.CyberDebate
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id, messages").
+			Where("id = ?", m.DebateID).
+			First(&d).Error; err != nil {
+			return err
+		}
+		list := d.MessageList()
+		var maxID int64
+		for _, item := range list {
+			if item.ID > maxID {
+				maxID = item.ID
+			}
+		}
+		m.ID = maxID + 1
+		list = append(list, *m)
+		return tx.Model(&model.CyberDebate{}).
+			Where("id = ?", m.DebateID).
+			UpdateColumn("messages", model.EncodeDebateMessages(list)).Error
+	})
 }
 
 func SetRunning(id string) error {
@@ -179,19 +197,14 @@ func SetFinished(id, status, stage, resultJSON string) error {
 }
 
 func DeleteDebate(id string) error {
-	return dao.Db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("debate_id = ?", id).Delete(&model.CyberDebateMessage{}).Error; err != nil {
-			return err
-		}
-		res := tx.Where("id = ?", id).Delete(&model.CyberDebate{})
-		if res.Error != nil {
-			return res.Error
-		}
-		if res.RowsAffected == 0 {
-			return ErrNotFound
-		}
-		return nil
-	})
+	res := dao.Db.Where("id = ?", id).Delete(&model.CyberDebate{})
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 func EncodeResult(v *model.CyberDebateVerdict) (string, error) {

@@ -120,7 +120,6 @@ func (handler) Register(c *gin.Context) {
 		Email:        encryptedEmail,
 		EmailHash:    emailHash,
 		PasswordHash: hash,
-		Role:         0,
 	}
 	if err := dao.Db.Create(&user).Error; err != nil {
 		helper.Error(c, 1, "注册失败，请稍后重试")

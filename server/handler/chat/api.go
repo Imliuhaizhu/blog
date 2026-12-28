@@ -4,6 +4,7 @@ import (
 	api "blog/api/chat"
 	"blog/dao"
 	"blog/dao/auth"
+	"blog/dao/authstate"
 	"blog/helper"
 	"context"
 	"errors"
@@ -57,6 +58,7 @@ func (handler) GetMessages(c *gin.Context) {
 			ID:              msg.ID,
 			UserID:          msg.UserID,
 			Username:        msg.Username,
+			Identity:        msg.Identity,
 			Avatar:          msg.Avatar,
 			Content:         msg.Content,
 			ReplyToID:       msg.ReplyToID,
@@ -92,6 +94,7 @@ func (handler) GetMe(c *gin.Context) {
 	helper.Success(c, api.GetMeResp{
 		ID:              user.ID,
 		Nickname:        user.Nickname,
+		Identity:        user.Identity,
 		Role:            user.Role,
 		RealNameStatus:  user.RealNameStatus,
 		MutedUntil:      user.MutedUntil,
@@ -186,7 +189,7 @@ func (handler) Logout(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusUnauthorized, api.ErrorResp{Code: 401, Msg: "请先登录"})
 		return
 	}
-	if err := IncrementTokenVersion(info.UID); err != nil {
+	if err := authstate.IncrementTokenVersion(info.UID); err != nil {
 		helper.Error(c, 1, "退出登录失败，请稍后重试")
 		return
 	}

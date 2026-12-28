@@ -18,13 +18,17 @@ import {
   CloseOutline,
   DocumentTextOutline,
   FolderOpenOutline,
+  KeyOutline,
+  PeopleOutline,
   PersonCircleOutline,
   PricetagsOutline,
   SettingsOutline,
+  ShieldCheckmarkOutline,
 } from "@vicons/ionicons5";
 import { clearAuth, getUser } from "../utils/auth";
 import { loadSiteConfig, siteConfig } from "../utils/siteConfig";
 import { logout as requestLogout } from "../api/auth";
+import { fetchMyPermissions } from "../api/rbac";
 import { fetchProfile } from "../api/profile";
 import { profileStore } from "../utils/profileStore";
 import { isTabDirty, removeTab, tabsStore } from "../utils/tabsStore";
@@ -35,23 +39,78 @@ function renderIcon(icon) {
   return () => h(NIcon, null, { default: () => h(icon) });
 }
 
-const menuOptions = [
-  { label: "文章管理", key: "articles", icon: renderIcon(DocumentTextOutline) },
+const ALL_MENU_OPTIONS = [
+  { label: "文章管理", key: "articles", icon: renderIcon(DocumentTextOutline), permission: "menu:article" },
   {
     label: "评论管理",
     key: "comments",
     icon: renderIcon(ChatbubbleEllipsesOutline),
+    permission: "menu:comment",
   },
   {
     label: "聊天室管理",
     key: "chat",
     icon: renderIcon(ChatbubblesOutline),
+    permission: "menu:chat",
   },
-  { label: "分类管理", key: "categories", icon: renderIcon(FolderOpenOutline) },
-  { label: "标签管理", key: "tags", icon: renderIcon(PricetagsOutline) },
-  { label: "配置管理", key: "configs", icon: renderIcon(SettingsOutline) },
-  { label: "个人资料", key: "profile", icon: renderIcon(PersonCircleOutline) },
+  { label: "分类管理", key: "categories", icon: renderIcon(FolderOpenOutline), permission: "menu:category" },
+  { label: "标签管理", key: "tags", icon: renderIcon(PricetagsOutline), permission: "menu:tag" },
+  { label: "用户管理", key: "users", icon: renderIcon(PeopleOutline), permission: "menu:user" },
+  { label: "角色权限", key: "roles", icon: renderIcon(ShieldCheckmarkOutline), permission: "menu:role" },
+  { label: "权限节点", key: "permissions", icon: renderIcon(KeyOutline), permission: "menu:permission" },
+  { label: "配置管理", key: "configs", icon: renderIcon(SettingsOutline), permission: "menu:config" },
+  { label: "个人资料", key: "profile", icon: renderIcon(PersonCircleOutline), permission: "profile:update" },
 ];
+
+const allowedCodes = ref(null);
+const isSuperAdmin = ref(false);
+const menuOptions = computed(() => {
+  if (!allowedCodes.value) {
+    return ALL_MENU_OPTIONS;
+  }
+  if (isSuperAdmin.value) {
+    return ALL_MENU_OPTIONS;
+  }
+  return ALL_MENU_OPTIONS.filter((item) => allowedCodes.value.has(item.permission));
+});
+
+async function loadPermissions() {
+  try {
+    const data = await fetchMyPermissions();
+    isSuperAdmin.value = Boolean(data?.is_admin);
+    const codes = new Set(data?.permissions || []);
+    for (const menu of data?.menus || []) {
+      if (menu?.code) {
+        codes.add(menu.code);
+      }
+    }
+    allowedCodes.value = codes;
+  } catch {
+    // 权限接口异常时不阻塞后台布局渲染，具体接口仍由后端校验权限。
+    allowedCodes.value = null;
+  }
+}
+
+function menuKeyForName(name) {
+  if (typeof name !== "string") {
+    return "";
+  }
+  if (name.startsWith("article")) {
+    return "articles";
+  }
+  if (name.startsWith("profile")) {
+    return "profile";
+  }
+  return name;
+}
+
+const visibleTabs = computed(() => {
+  if (!allowedCodes.value || isSuperAdmin.value) {
+    return tabsStore.tabs;
+  }
+  const allowedKeys = new Set(menuOptions.value.map((item) => item.key));
+  return tabsStore.tabs.filter((tab) => allowedKeys.has(menuKeyForName(tab.name)));
+});
 
 const route = useRoute();
 const router = useRouter();
@@ -77,6 +136,7 @@ async function loadAvatar() {
 }
 
 onMounted(() => {
+  loadPermissions();
   loadAvatar();
   loadSiteConfig();
 });
@@ -92,6 +152,29 @@ const activeKey = computed(() => {
   }
   return name || "articles";
 });
+
+// 当前路由属于哪个菜单；自定义角色进后台时如果默认页没有权限，自动跳到第一个可访问菜单。
+watch(
+  [allowedCodes, () => route.name, isSuperAdmin],
+  () => {
+    if (!allowedCodes.value || isSuperAdmin.value) {
+      return;
+    }
+    const options = menuOptions.value;
+    if (options.length === 0) {
+      return;
+    }
+    const current = activeKey.value;
+    if (options.some((item) => item.key === current)) {
+      return;
+    }
+    const first = options[0];
+    if (first && route.name !== first.key) {
+      router.replace({ name: first.key });
+    }
+  },
+  { immediate: true }
+);
 
 function onMenuSelect(key) {
   router.push({ name: key });
@@ -112,8 +195,9 @@ async function performCloseTab(tab) {
     removeTab(tab.key);
     return;
   }
-  const nextTab = tabsStore.tabs[index + 1] || tabsStore.tabs[index - 1];
-  await router.push(nextTab ? nextTab.key : "/admin/articles");
+  const candidates = visibleTabs.value.filter((item) => item.key !== tab.key);
+  const fallback = candidates[0];
+  await router.push(fallback ? fallback.key : "/admin/articles");
   removeTab(tab.key);
 }
 
@@ -204,7 +288,7 @@ watchEffect(() => {
 
       <div class="admin-tabs">
         <div
-          v-for="tab in tabsStore.tabs"
+          v-for="tab in visibleTabs"
           :key="tab.key"
           class="admin-tab"
           :class="{ active: tab.key === route.fullPath }"
@@ -225,7 +309,7 @@ watchEffect(() => {
       <n-layout-content class="admin-content" :native-scrollbar="false">
         <component
           :is="tab.component"
-          v-for="tab in tabsStore.tabs"
+          v-for="tab in visibleTabs"
           :key="`${tab.key}:${tab.version}`"
           v-show="tab.key === route.fullPath"
         />

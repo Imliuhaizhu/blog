@@ -41,12 +41,9 @@ func (frontHandler) Index(c *gin.Context) {
 		query = query.Where("article.category_id = ?", req.CategoryId)
 	}
 
-	// tagId > 0 时按标签过滤。文章与标签也是多对多（article_tag 关系表），
-	// 逻辑与分类条件相同；两个条件同时存在时表示“同时满足”。
+	// tagId > 0 时按标签过滤：标签 ID 保存在 article.tag_ids JSON 数组中。
 	if req.TagId > 0 {
-		query = query.
-			Joins("JOIN article_tag ON article_tag.article_id = article.id").
-			Where("article_tag.tag_id = ?", req.TagId)
+		query = query.Where("JSON_CONTAINS(article.tag_ids, ?)", model.JSONContainsArg(int64(req.TagId)))
 	}
 
 	// 关键字模糊匹配标题，用 ? 占位符交给数据库驱动转义，避免 SQL 注入。
@@ -72,31 +69,19 @@ func (frontHandler) Index(c *gin.Context) {
 		return
 	}
 
-	// 批量查询当前页文章的标签，避免逐篇查询造成的 N+1 问题。
-	articleIDs := make([]int64, 0, len(aList))
-	for _, v := range aList {
-		articleIDs = append(articleIDs, v.ID)
+	authors, err := loadAuthorNames(aList)
+	if err != nil {
+		log.Printf("查询文章作者失败: %v", err)
+		helper.Error(c, 1, "获取文章列表失败，请稍后重试")
+		return
 	}
-	tagRows := make([]struct {
-		ArticleID int64  `gorm:"column:article_id"`
-		ID        int64  `gorm:"column:id"`
-		Name      string `gorm:"column:name"`
-	}, 0)
-	if len(articleIDs) > 0 {
-		if err := dao.Db.Table(model.TableNameArticleTag).
-			Select("article_tag.article_id, tag.id, tag.name").
-			Joins("JOIN tag ON tag.id = article_tag.tag_id").
-			Where("article_tag.article_id IN ?", articleIDs).
-			Order("tag.id ASC").
-			Scan(&tagRows).Error; err != nil {
-			log.Printf("批量查询文章标签失败: %v", err)
-			helper.Error(c, 1, "获取文章列表失败，请稍后重试")
-			return
-		}
-	}
-	tagsByArticle := make(map[int64][]api.TagItem, len(aList))
-	for _, row := range tagRows {
-		tagsByArticle[row.ArticleID] = append(tagsByArticle[row.ArticleID], api.TagItem{ID: row.ID, Name: row.Name})
+
+	// 按文章的 tag_ids 批量查询标签，避免逐篇查询造成的 N+1 问题。
+	tagsByArticle, err := loadTagsByArticle(aList)
+	if err != nil {
+		log.Printf("批量查询文章标签失败: %v", err)
+		helper.Error(c, 1, "获取文章列表失败，请稍后重试")
+		return
 	}
 
 	resp := new(api.IndexResp)
@@ -110,7 +95,7 @@ func (frontHandler) Index(c *gin.Context) {
 			ID:         v.ID,
 			CategoryID: v.CategoryID,
 			Title:      v.Title,
-			Author:     v.Author,
+			Author:     authors[v.UserID],
 			CreatedAt:  v.CreatedAt,
 			ViewCount:  v.ViewCount,
 			Tags:       tags,

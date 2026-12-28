@@ -310,9 +310,6 @@ func (adminHandler) Batch(c *gin.Context) {
 	case "delete":
 		var affected int64
 		err := dao.Db.Transaction(func(tx *gorm.DB) error {
-			if err := tx.Where("comment_id IN ?", ids).Delete(&model.AIReviewLog{}).Error; err != nil {
-				return err
-			}
 			result := tx.Where("id IN ?", ids).Delete(&model.Comment{})
 			if result.Error != nil {
 				return result.Error
@@ -386,67 +383,16 @@ func normalizeReviewReason(raw string) (string, string) {
 	return reason, ""
 }
 
-// ReReviewPending 把当前所有待审核（status=0）的评论重置为待审阅并提交 AI 重新审核。
-// 请求示例：POST /admin/comment/review-pending
-func (adminHandler) ReReviewPending(c *gin.Context) {
-	ids := make([]int64, 0)
-	if err := dao.Db.Model(&model.Comment{}).
-		Where("status = ?", model.CommentStatusPending).
-		Order("id ASC").
-		Pluck("id", &ids).Error; err != nil {
-		helper.Error(c, 1, "获取待审核评论失败")
-		return
-	}
-	if len(ids) == 0 {
-		helper.Success(c, api.AdminCommentReReviewPendingResp{Count: 0, IDs: ids}, "当前没有待审核的评论")
-		return
-	}
-
-	updates := map[string]any{
-		"ai_status":      model.CommentAIStatusPending,
-		"ai_reason":      "",
-		"ai_reviewed_at": nil,
-	}
-	if err := dao.Db.Model(&model.Comment{}).
-		Where("id IN ?", ids).
-		Updates(updates).Error; err != nil {
-		helper.Error(c, 1, "批量重新提交审阅失败")
-		return
-	}
-	for _, id := range ids {
-		Enqueue(id)
-	}
-	helper.Success(c, api.AdminCommentReReviewPendingResp{Count: len(ids), IDs: ids}, fmt.Sprintf("已提交 %d 条待审核评论进行 AI 审阅", len(ids)))
-}
-
-// ReReview 重新审阅评论，支持两种方式：
-//   - mode=ai：重置为待审待审阅并重新提交 AI 审阅；
-//   - mode=manual：不调用 AI，标记为审阅存疑并回到待审状态，由管理员人工通过或驳回。
+// ReReview 将评论转入人工重新审阅：重置为待审并标记审阅存疑，不调用 AI，
+// 由管理员人工通过或驳回。
 //
 // 接口契约：
 //
-//	POST /admin/comment/:id/review  {"mode":"ai"} 或 {"mode":"manual"}
+//	POST /admin/comment/:id/review
 func (adminHandler) ReReview(c *gin.Context) {
 	id, err := strconv.ParseInt(c.Param("id"), 10, 64)
 	if err != nil || id <= 0 {
 		helper.Error(c, 1, "评论 ID 不合法")
-		return
-	}
-
-	mode := "ai"
-	if c.Request.ContentLength != 0 {
-		var req api.AdminCommentReReviewReq
-		req.ID = id
-		if err := c.ShouldBindJSON(&req); err != nil {
-			helper.Error(c, 1, "审阅方式参数格式不正确")
-			return
-		}
-		if m := strings.ToLower(strings.TrimSpace(req.Mode)); m != "" {
-			mode = m
-		}
-	}
-	if mode != "ai" && mode != "manual" {
-		helper.Error(c, 1, "审阅方式不合法")
 		return
 	}
 
@@ -460,33 +406,17 @@ func (adminHandler) ReReview(c *gin.Context) {
 		return
 	}
 
-	if mode == "manual" {
-		updates := map[string]any{
-			"status":         model.CommentStatusPending,
-			"ai_status":      model.CommentAIStatusDoubtful,
-			"ai_reason":      "管理员转入人工审阅，等待人工复核",
-			"ai_reviewed_at": time.Now(),
-		}
-		if err := dao.Db.Model(&model.Comment{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-			helper.Error(c, 1, "转入人工审阅失败")
-			return
-		}
-		helper.Success(c, api.AdminCommentReReviewResp{ID: id, Mode: "manual"}, "已转入人工审阅")
-		return
-	}
-
 	updates := map[string]any{
 		"status":         model.CommentStatusPending,
-		"ai_status":      model.CommentAIStatusPending,
-		"ai_reason":      "",
-		"ai_reviewed_at": nil,
+		"ai_status":      model.CommentAIStatusDoubtful,
+		"ai_reason":      "管理员转入人工审阅，等待人工复核",
+		"ai_reviewed_at": time.Now(),
 	}
 	if err := dao.Db.Model(&model.Comment{}).Where("id = ?", id).Updates(updates).Error; err != nil {
-		helper.Error(c, 1, "重新提交审阅失败")
+		helper.Error(c, 1, "转入人工审阅失败")
 		return
 	}
-	Enqueue(id)
-	helper.Success(c, api.AdminCommentReReviewResp{ID: id, Mode: "ai"}, "已重新提交 AI 审阅")
+	helper.Success(c, api.AdminCommentReReviewResp{ID: id}, "已转入人工审阅")
 }
 
 // Delete 管理员删除任意一条评论。
@@ -503,9 +433,6 @@ func (adminHandler) Delete(c *gin.Context) {
 
 	var deleted int64
 	err = dao.Db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("comment_id = ?", id).Delete(&model.AIReviewLog{}).Error; err != nil {
-			return err
-		}
 		result := tx.Where("id = ?", id).Delete(&model.Comment{})
 		if result.Error != nil {
 			return result.Error

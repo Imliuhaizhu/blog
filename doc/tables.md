@@ -5,20 +5,18 @@
 CREATE TABLE `article`
 (
     `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
-    `category_id` BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '分类ID，分类表的主键ID',
-    `author`     VARCHAR(64)  NOT NULL COMMENT '作者',
-    `user_id`    BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '作者用户ID',
+    `category_id` BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '所属分类ID，关联 category.id',
+    `user_id`    BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '作者用户ID，关联 user.id',
     `created_at` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
-    `title`      VARCHAR(255) NOT NULL COMMENT '标题',
-    `content`    LONGTEXT     NOT NULL COMMENT '内容',
-    `status`     TINYINT      NOT NULL DEFAULT 1 COMMENT '0草稿 1已发布',
-    `view_count` INT UNSIGNED    NOT NULL DEFAULT 0      COMMENT '浏览次数',
-    `like_count` INT UNSIGNED    NOT NULL DEFAULT 0      COMMENT '点赞数',
+    `title`      VARCHAR(255) NOT NULL COMMENT '文章标题',
+    `content`    LONGTEXT     NOT NULL COMMENT '文章正文（Markdown 或富文本 HTML）',
+    `status`     TINYINT      NOT NULL DEFAULT 1 COMMENT '文章状态：0 草稿，1 已发布',
+    `view_count` INT UNSIGNED    NOT NULL DEFAULT 0      COMMENT '累计浏览次数（同一访客窗口期内去重累加）',
     PRIMARY KEY (`id`),
     KEY `idx_category_id` (`category_id`),
     KEY `idx_status` (`status`),
     KEY `idx_user_id` (`user_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='文章表';
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='文章表（元数据与正文；作者展示名按 user_id 关联 user 表读取）';
 ```
 
 ## 分类表
@@ -99,45 +97,75 @@ CREATE TABLE `email_code`
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='邮箱验证码表';
 ```
 
-> 聊天室相关表（`chat_messages`、`chat_user_states`、`chat_reports`、`chat_audit_logs`、`chat_moderation_logs`、`chat_settings`）以及 `comment`、`article_like`、`ai_review_log`、`user_profile`、`email_code` 由服务启动时 `AutoMigrate` 自动创建/补列；`user`、`article`、`category`、`tag`、`config`、`article_tag` 为核心基础表，新环境需先按本文档建表。
+> 聊天室相关表（`chat_messages`、`user_auth_state`、`chat_user_states`、`chat_reports`、`chat_audit_logs`、`chat_moderation_logs`、`chat_settings`）以及 `comment`、`article_like`、`ai_review_log`、`user_profile`、`email_code` 由服务启动时 `AutoMigrate` 自动创建/补列；`user`、`article`、`category`、`tag`、`config`、`article_tag` 为核心基础表，新环境需先按本文档建表。
+
+## 账号安全状态表 user_auth_state（与 user 一对一，全站鉴权使用）
+```sql
+CREATE TABLE `user_auth_state`
+(
+    `user_id`        BIGINT       NOT NULL COMMENT '用户ID，关联 user.id（一对一主键）',
+    `token_version`  BIGINT       NOT NULL DEFAULT 0 COMMENT '令牌版本：改密/登出/封禁/角色变更时 +1，使旧 JWT 立即失效',
+    `banned_forever` TINYINT(1)   NOT NULL DEFAULT 0 COMMENT '是否永久封禁：1 是 0 否',
+    `banned_until`   DATETIME     DEFAULT NULL COMMENT '限时封禁截止时间；未封禁或永久封禁为 NULL',
+    `banned_at`      DATETIME     DEFAULT NULL COMMENT '封禁操作时间',
+    `ban_reason`     VARCHAR(200) NOT NULL DEFAULT '' COMMENT '封禁原因（面向用户展示）',
+    `deleted_at`     DATETIME     DEFAULT NULL COMMENT '账号注销时间；非 NULL 表示账号已注销不可用',
+    `updated_at`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '最后更新时间',
+    PRIMARY KEY (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户账号安全状态表（与 user 一对一，全站鉴权使用）';
+```
+
+## 聊天室用户状态扩展表 chat_user_states（只保留聊天室语义字段）
+```sql
+CREATE TABLE `chat_user_states`
+(
+    `user_id`          BIGINT      NOT NULL COMMENT '用户ID，关联 user.id（一对一主键）',
+    `real_name_status` TINYINT     NOT NULL DEFAULT 0 COMMENT '实名认证状态（预留）：0 未实名，1 已实名',
+    `phone_masked`     VARCHAR(20) DEFAULT NULL COMMENT '实名认证预留的脱敏手机号',
+    `ip_region`        VARCHAR(32) NOT NULL DEFAULT '' COMMENT '最近一次在聊天室的 IP 归属地（地区级）',
+    `muted_until`      DATETIME    DEFAULT NULL COMMENT '禁言截止时间；NULL 或已过期表示未禁言',
+    `updated_at`       DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '最后更新时间',
+    PRIMARY KEY (`user_id`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='聊天室用户状态扩展表（只保存禁言、实名预留、最近归属地）';
+```
 
 # 用户数据表
 ```sql
 CREATE TABLE `user`
 (
-    `id`            BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID，注册时自动生成十位数字账号',
+    `id`            BIGINT          NOT NULL AUTO_INCREMENT COMMENT '主键ID，注册时生成的十位数字账号',
     `nickname`      VARCHAR(64)     NOT NULL COMMENT '用户昵称（展示昵称，允许重名）',
-    `email`         VARCHAR(128)    NOT NULL COMMENT '绑定邮箱（登录账号，唯一）',
-    `password_hash` VARCHAR(255)    NOT NULL COMMENT 'bcrypt 哈希，禁止存明文',
-    `role`          TINYINT         NOT NULL DEFAULT 0 COMMENT '0 读者 1 管理员',
-    `created_at`    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    `email`         VARCHAR(255)    NOT NULL COMMENT '绑定邮箱（AES-256-GCM 密文，登录账号）',
+    `password_hash` VARCHAR(255)    NOT NULL COMMENT '密码哈希（SHA-256 摘要经 bcrypt 处理，禁止存明文）',
+    `created_at`    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '注册时间',
+    `email_hash`    VARCHAR(64)     NOT NULL COMMENT '邮箱查找哈希（SHA-256），登录查找与唯一性校验使用',
     PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_email` (`email`)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT ='用户表';
+    UNIQUE KEY `uk_email_hash` (`email_hash`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT ='用户表（账号基本信息；token版本、封禁、注销见 user_auth_state）';
 ```
 
-> 新用户注册时由后端随机生成 10 位数字 ID（1000000000~9999999999）作为主键，登录统一使用「邮箱 + 密码 + 图形验证码」。
-> 昵称只作展示，允许重名，账号之间以 ID 区分；邮箱唯一且必填，注册时需先通过图形验证码人机校验，再发送邮箱验证码证明邮箱属于本人（2 分钟内有效）。
-> 角色为读者（role=0）登录后留在前台展示登录信息，角色为管理员（role=1）登录后直接跳转进入后台管理。
+> 新用户注册时由后端随机生成 10 位数字 ID（1000000000~9999999999）作为主键，登录统一使用「邮箱 + 密码 + 邮箱验证码」。
+> 昵称只作展示，允许重名，账号之间以 ID 区分；邮箱经 AES-256-GCM 加密存储，唯一性由 `email_hash`（SHA-256）保证，注册时需先发送邮箱验证码证明邮箱属于本人（2 分钟内有效）。
+> 角色统一由 RBAC 表（`role` / `user_role` / `role_permission`）维护，不再在 `user` 表保存 `role` 字段；内置 `admin` 角色为超级管理员。
 
 # 用户个人信息表
 ```sql
 CREATE TABLE `user_profile`
 (
-    `user_id`         BIGINT UNSIGNED NOT NULL COMMENT '用户ID，对应用户表主键',
-    `avatar`          VARCHAR(255)    NOT NULL DEFAULT '' COMMENT '头像地址',
+    `user_id`         BIGINT UNSIGNED NOT NULL COMMENT '用户ID，关联 user.id（一对一主键）',
+    `avatar`          VARCHAR(255)    NOT NULL DEFAULT '' COMMENT '头像图片访问地址',
     `signature`       VARCHAR(255)    NOT NULL DEFAULT '' COMMENT '个性签名',
     `address`         VARCHAR(128)    NOT NULL DEFAULT '' COMMENT '现居地址',
-    `github`          VARCHAR(128)    NOT NULL DEFAULT '' COMMENT 'GitHub 账号或主页',
-    `education`       TEXT COMMENT '毕业院校与求学经历',
-    `work_experience` TEXT COMMENT '工作经历与就业情况',
-    `social_accounts` TEXT COMMENT '社交账号列表(JSON)',
-    `tech_fields`     TEXT COMMENT '技术领域列表(JSON)',
-    `hobbies`         TEXT COMMENT '兴趣爱好列表(JSON)',
-    `pinned_articles` TEXT COMMENT '置顶文章ID列表(JSON)',
-    `updated_at`      DATETIME(3) DEFAULT NULL,
+    `education`       TEXT COMMENT '毕业院校与求学经历（纯文本）',
+    `work_experience` TEXT COMMENT '工作经历与就业情况（纯文本）',
+    `social_accounts` TEXT COMMENT '社交账号列表（JSON 数组，元素为 name/url；GitHub 等统一在此维护）',
+    `tech_fields`     TEXT COMMENT '技术领域标签列表（JSON 字符串数组）',
+    `hobbies`         TEXT COMMENT '兴趣爱好标签列表（JSON 字符串数组）',
+    `pinned_articles` TEXT COMMENT '置顶文章ID列表（JSON 数字数组，顺序即展示顺序）',
+    `identity`        VARCHAR(32)     NOT NULL DEFAULT '' COMMENT '自定义对外身份标识；为空时默认取最高启用的角色名称',
+    `updated_at`      DATETIME(3) DEFAULT NULL COMMENT '最后更新时间',
     PRIMARY KEY (`user_id`)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT ='用户个人信息表';
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT ='用户个人信息表（与 user 一对一）';
 ```
 
 # 文章评论表
@@ -183,7 +211,7 @@ CREATE TABLE `ai_review_log`
 ) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT ='AI 评论审阅日志表';
 ```
 
-> AI 审阅与文章写作助手的默认配置由服务启动时自动写入 `config` 表 `ai_review` 分组（含 `ai.review_prompt`、`ai.article_complete_prompt`、`ai.article_polish_prompt`）；`DEEPSEEK_API_KEY` 只放 `server/.env`，留空时自动使用本地 Mock 审阅器。
+> AI 审阅的默认配置由服务启动时自动写入 `config` 表 `comment` 分组（含 `ai.review_prompt`）；`DEEPSEEK_API_KEY` 只放 `server/.env`。
 > 站点基础配置由服务启动时自动写入 `config` 表 `site` 分组：`site.title`（站点标题）、`site.subtitle`（副标题）、`site.report_email`（前台举报邮箱）；`ai.` 与 `site.` 前缀为内置配置，后台只允许修改值，不允许改名或删除。
 
 ## 测试数据
@@ -217,27 +245,27 @@ INSERT INTO `tag` (`id`, `name`) VALUES
 (12, '生活');
 
 -- 文章 20 篇（category_id：4 后端开发、6 数据库、9 学习笔记、10 求职面试）
-INSERT INTO `article` (`id`, `category_id`, `author`, `title`, `content`, `view_count`) VALUES
-(1, 4, '郭晓娜', 'Go 入门：环境搭建', '记录 Go 安装和第一个 Hello World。', 120),
-(2, 4, '郭晓娜', 'Go 变量与基本类型', '整理 var、:= 和常用基本类型。', 98),
-(3, 4, '郭晓娜', '数组与切片', '切片头和底层数组的关系。', 210),
-(4, 4, '郭晓娜', 'map 的增删改查', 'map 的声明、遍历与删除。', 156),
-(5, 4, '郭晓娜', '函数与多返回值', '函数定义、多返回值和错误处理。', 88),
-(6, 4, '郭晓娜', '结构体与方法', '结构体定义、方法和接收者。', 134),
-(7, 4, '郭晓娜', '接口与空接口', '接口定义和多态的基本用法。', 76),
-(8, 4, '郭晓娜', 'goroutine 入门', 'go 关键字和 WaitGroup 的使用。', 245),
-(9, 4, '郭晓娜', 'channel 通信', '无缓冲与有缓冲 channel 的区别。', 301),
-(10, 6, '小娜', 'MySQL 建表规范', '字符集、主键和索引的选择。', 180),
-(11, 6, '小娜', 'MySQL 索引原理', 'B+ 树索引和最左前缀原则。', 420),
-(12, 4, '小娜', 'Gin 路由入门', 'GET/POST 路由与参数绑定。', 356),
-(13, 4, '小娜', 'Gin 中间件', '中间件链和统一响应封装。', 267),
-(14, 6, '小娜', 'Redis 缓存实践', '缓存穿透、击穿和过期策略。', 198),
-(15, 6, '小娜', '用 Docker 跑 MySQL', '容器启动、端口映射和数据卷。', 233),
-(16, 4, 'nanav', 'Linux 常用命令', '文件、进程和网络排查命令。', 145),
-(17, 9, 'nanav', 'Git 分支管理', '分支、合并与冲突处理。', 112),
-(18, 10, 'nanav', '算法：二分查找', '二分查找的边界处理。', 187),
-(19, 10, 'nanav', 'Go 后端面试题整理', '整理常见 Go 后端面试题。', 512),
-(20, 9, 'nanav', '读书笔记：Go 语言圣经', '记录前五章的阅读要点。', 93);
+INSERT INTO `article` (`id`, `category_id`, `title`, `content`, `view_count`) VALUES
+(1, 4, 'Go 入门：环境搭建', '记录 Go 安装和第一个 Hello World。', 120),
+(2, 4, 'Go 变量与基本类型', '整理 var、:= 和常用基本类型。', 98),
+(3, 4, '数组与切片', '切片头和底层数组的关系。', 210),
+(4, 4, 'map 的增删改查', 'map 的声明、遍历与删除。', 156),
+(5, 4, '函数与多返回值', '函数定义、多返回值和错误处理。', 88),
+(6, 4, '结构体与方法', '结构体定义、方法和接收者。', 134),
+(7, 4, '接口与空接口', '接口定义和多态的基本用法。', 76),
+(8, 4, 'goroutine 入门', 'go 关键字和 WaitGroup 的使用。', 245),
+(9, 4, 'channel 通信', '无缓冲与有缓冲 channel 的区别。', 301),
+(10, 6, 'MySQL 建表规范', '字符集、主键和索引的选择。', 180),
+(11, 6, 'MySQL 索引原理', 'B+ 树索引和最左前缀原则。', 420),
+(12, 4, 'Gin 路由入门', 'GET/POST 路由与参数绑定。', 356),
+(13, 4, 'Gin 中间件', '中间件链和统一响应封装。', 267),
+(14, 6, 'Redis 缓存实践', '缓存穿透、击穿和过期策略。', 198),
+(15, 6, '用 Docker 跑 MySQL', '容器启动、端口映射和数据卷。', 233),
+(16, 4, 'Linux 常用命令', '文件、进程和网络排查命令。', 145),
+(17, 9, 'Git 分支管理', '分支、合并与冲突处理。', 112),
+(18, 10, '算法：二分查找', '二分查找的边界处理。', 187),
+(19, 10, 'Go 后端面试题整理', '整理常见 Go 后端面试题。', 512),
+(20, 9, '读书笔记：Go 语言圣经', '记录前五章的阅读要点。', 93);
 
 -- 文章与标签关联
 INSERT INTO `article_tag` (`article_id`, `tag_id`) VALUES

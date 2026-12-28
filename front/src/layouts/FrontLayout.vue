@@ -72,16 +72,13 @@ function syncAuthState() {
   }
 }
 
-watch(() => route.fullPath, syncAuthState);
-
 async function logout() {
   // 通知聊天室递增 token_version 使旧令牌失效（失败不阻塞本地退出）。
   await logoutChat();
   localStorage.removeItem("token");
   localStorage.removeItem("user");
-  // 清理聊天室保存在本地的屏蔽名单与一键防护开关，避免共用设备残留。
+  // 清理聊天室保存在本地的屏蔽名单，避免共用设备残留。
   localStorage.removeItem("chat_blocked_users");
-  localStorage.removeItem("chat_shield");
   user.value = null;
   myProfile.value = null;
   account.profile = null;
@@ -137,6 +134,7 @@ const categoryMenuItems = computed(() => {
 });
 
 const openMenu = ref("");
+const mobileMenuOpen = ref(false);
 
 function toggleMenu(name) {
   openMenu.value = openMenu.value === name ? "" : name;
@@ -146,8 +144,18 @@ function closeMenus() {
   openMenu.value = "";
 }
 
+function toggleMobileMenu() {
+  closeMenus();
+  mobileMenuOpen.value = !mobileMenuOpen.value;
+}
+
+function closeMobileMenu() {
+  mobileMenuOpen.value = false;
+}
+
 function goCategory(categoryId) {
   closeMenus();
+  closeMobileMenu();
   router.push({
     name: "home",
     query: categoryId > 0 ? { categoryId } : {},
@@ -156,6 +164,7 @@ function goCategory(categoryId) {
 
 function goTag(tagId) {
   closeMenus();
+  closeMobileMenu();
   router.push({ name: "home", query: { tagId } });
 }
 
@@ -171,6 +180,7 @@ watch(
 
 function submitSearch() {
   closeMenus();
+  closeMobileMenu();
   const value = keyword.value.trim();
   router.push({ name: "home", query: value ? { keyword: value } : {} });
 }
@@ -181,6 +191,36 @@ function onDocumentClick(event) {
   }
 }
 
+function onKeydown(event) {
+  if (event.key === "Escape") {
+    closeMenus();
+    closeMobileMenu();
+  }
+}
+
+function onResize() {
+  if (window.innerWidth > 900) {
+    closeMobileMenu();
+  }
+}
+
+async function onMobileLogout() {
+  closeMobileMenu();
+  await logout();
+}
+
+watch(mobileMenuOpen, (open) => {
+  document.body.style.overflow = open ? "hidden" : "";
+});
+
+watch(
+  () => route.fullPath,
+  () => {
+    syncAuthState();
+    closeMobileMenu();
+  }
+);
+
 onMounted(() => {
   loadSiteConfig();
   loadSiteData();
@@ -188,13 +228,18 @@ onMounted(() => {
   loadMyProfile();
   window.addEventListener("my-profile-updated", loadMyProfile);
   window.addEventListener("auth-changed", syncAuthState);
+  window.addEventListener("resize", onResize);
   document.addEventListener("click", onDocumentClick);
+  document.addEventListener("keydown", onKeydown);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("my-profile-updated", loadMyProfile);
   window.removeEventListener("auth-changed", syncAuthState);
+  window.removeEventListener("resize", onResize);
   document.removeEventListener("click", onDocumentClick);
+  document.removeEventListener("keydown", onKeydown);
+  document.body.style.overflow = "";
 });
 </script>
 
@@ -301,7 +346,7 @@ onBeforeUnmount(() => {
         <ThemeToggle />
         <template v-if="user">
           <a
-            v-if="user.role === 1"
+            v-if="user.has_admin_access || user.is_admin || user.role === 1"
             class="header-admin"
             :href="adminUrl"
             target="_blank"
@@ -336,10 +381,163 @@ onBeforeUnmount(() => {
           登录
         </RouterLink>
       </div>
+
+      <button
+        class="nav-toggle"
+        :class="{ 'is-open': mobileMenuOpen }"
+        type="button"
+        :aria-expanded="mobileMenuOpen"
+        aria-controls="mobile-nav"
+        :aria-label="mobileMenuOpen ? '关闭导航菜单' : '打开导航菜单'"
+        @click="toggleMobileMenu"
+      >
+        <span></span>
+        <span></span>
+        <span></span>
+      </button>
     </div>
   </header>
 
-  <RouterView />
+  <Transition name="drawer">
+    <div v-if="mobileMenuOpen" class="mobile-drawer">
+      <div class="mobile-drawer-scrim" @click="closeMobileMenu"></div>
+      <aside id="mobile-nav" class="mobile-drawer-panel" aria-label="移动端导航">
+        <header class="mobile-drawer-head">
+          <span class="mobile-drawer-title">MENU · 导航</span>
+          <button
+            class="mobile-drawer-close"
+            type="button"
+            aria-label="关闭导航菜单"
+            @click="closeMobileMenu"
+          >
+            ×
+          </button>
+        </header>
+
+        <form class="mobile-search" role="search" @submit.prevent="submitSearch">
+          <button type="submit" aria-label="搜索">
+            <PixelIcon name="search" :size="16" />
+          </button>
+          <input
+            v-model="keyword"
+            type="search"
+            placeholder="搜索文章…"
+            aria-label="搜索文章"
+          />
+        </form>
+
+        <nav class="mobile-nav-list" aria-label="主导航">
+          <RouterLink class="mobile-nav-link" to="/" @click="closeMobileMenu">
+            <PixelIcon name="home" :size="16" />
+            <span>首页</span>
+          </RouterLink>
+          <RouterLink class="mobile-nav-link" to="/ranking" @click="closeMobileMenu">
+            <PixelIcon name="ranking" :size="16" />
+            <span>排行榜</span>
+          </RouterLink>
+          <RouterLink class="mobile-nav-link" to="/arena" @click="closeMobileMenu">
+            <PixelIcon name="arena" :size="16" />
+            <span>赛博斗蛐蛐</span>
+          </RouterLink>
+          <RouterLink class="mobile-nav-link" to="/chat" @click="closeMobileMenu">
+            <PixelIcon name="chat" :size="16" />
+            <span>聊天室</span>
+          </RouterLink>
+        </nav>
+
+        <section class="mobile-sec">
+          <h3 class="mobile-sec-title">分类</h3>
+          <div class="mobile-chips">
+            <button
+              type="button"
+              class="mobile-chip is-root"
+              @click="goCategory(0)"
+            >
+              全部分类
+            </button>
+            <button
+              v-for="item in categoryMenuItems"
+              :key="item.id"
+              type="button"
+              class="mobile-chip"
+              :class="{ 'is-root': item.depth === 0, 'is-sub': item.depth > 0 }"
+              @click="goCategory(item.id)"
+            >
+              {{ item.name }}
+            </button>
+            <p v-if="site.categories.length === 0" class="mobile-sec-empty">暂无分类</p>
+          </div>
+        </section>
+
+        <section class="mobile-sec">
+          <h3 class="mobile-sec-title">标签</h3>
+          <div class="mobile-chips">
+            <button
+              v-for="tag in site.tags"
+              :key="tag.id"
+              type="button"
+              class="mobile-chip is-tag"
+              @click="goTag(tag.id)"
+            >
+              #{{ tag.name }}
+            </button>
+            <p v-if="site.tags.length === 0" class="mobile-sec-empty">暂无标签</p>
+          </div>
+        </section>
+
+        <section class="mobile-sec mobile-account">
+          <h3 class="mobile-sec-title">账号</h3>
+          <template v-if="user">
+            <RouterLink
+              class="mobile-nav-link"
+              :to="{ name: 'settings' }"
+              @click="closeMobileMenu"
+            >
+              <img
+                v-if="myProfile?.avatar"
+                class="mobile-avatar-img"
+                :src="myProfile.avatar"
+                alt=""
+              />
+              <span v-else class="mobile-avatar">{{ userInitial }}</span>
+              <span>{{ headerNickname || "账号设置" }}</span>
+            </RouterLink>
+            <a
+              v-if="user.has_admin_access || user.is_admin || user.role === 1"
+              class="mobile-nav-link is-accent"
+              :href="adminUrl"
+              target="_blank"
+              rel="noopener"
+            >
+              后台管理
+            </a>
+            <button
+              class="mobile-nav-link mobile-logout"
+              type="button"
+              @click="onMobileLogout"
+            >
+              退出登录
+            </button>
+          </template>
+          <RouterLink
+            v-else
+            class="mobile-nav-link is-accent"
+            to="/login"
+            @click="closeMobileMenu"
+          >
+            <PixelIcon name="user" :size="16" />
+            <span>登录 / 注册</span>
+          </RouterLink>
+        </section>
+      </aside>
+    </div>
+  </Transition>
+
+  <RouterView v-slot="{ Component, route: viewRoute }">
+    <Transition name="page" mode="out-in">
+      <component :is="Component" :key="viewRoute.path" />
+    </Transition>
+  </RouterView>
 
   <footer class="site-footer">
     <div class="container footer-inner">
@@ -348,7 +546,6 @@ onBeforeUnmount(() => {
         <RouterLink to="/legal/user-agreement">用户协议</RouterLink>
         <RouterLink to="/legal/privacy-policy">隐私政策</RouterLink>
         <RouterLink to="/legal/community-convention">社区公约</RouterLink>
-        <RouterLink to="/legal/minor-protection">未成年人保护</RouterLink>
       </nav>
       <span class="footer-dim">
         举报与投诉：{{ siteConfig.report_email || "report@example.com" }} · Vue · Gin · GORM

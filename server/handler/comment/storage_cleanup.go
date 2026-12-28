@@ -47,7 +47,7 @@ func cleanupOrphanUploads(now time.Time) {
 	})
 	cleanupOrphanDir("avatars", now, func(url string) bool {
 		var count int64
-		if err := dao.Db.Table(model.TableNameUserProfile).
+		if err := dao.Db.Table(model.TableNameUser).
 			Where("avatar = ?", url).
 			Count(&count).Error; err != nil {
 			log.Printf("检查头像引用失败 url=%s: %v", url, err)

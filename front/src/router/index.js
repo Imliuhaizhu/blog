@@ -4,6 +4,7 @@ import {
   clearAuth,
   getToken as getAdminToken,
   getUser as getAdminUser,
+  hasAdminAccess,
   setAuth as setAdminAuth,
 } from "../admin/utils/auth";
 import { exchangeHandoffTicket } from "../admin/api/auth";
@@ -89,6 +90,25 @@ const router = createRouter({
                 import("../admin/views/profile/ProfileEditView.vue"),
               meta: { title: "编辑个人资料" },
             },
+            {
+              path: "users",
+              name: "users",
+              component: () => import("../admin/views/rbac/UserListView.vue"),
+              meta: { title: "用户管理" },
+            },
+            {
+              path: "roles",
+              name: "roles",
+              component: () => import("../admin/views/rbac/RoleView.vue"),
+              meta: { title: "角色权限" },
+            },
+            {
+              path: "permissions",
+              name: "permissions",
+              component: () =>
+                import("../admin/views/permission/PermissionListView.vue"),
+              meta: { title: "权限节点" },
+            },
           ],
         },
         {
@@ -138,7 +158,7 @@ const router = createRouter({
         },
         {
           path: "chat",
-          name: "chat",
+          name: "chat-room",
           component: () => import("../views/chat/ChatRoomView.vue"),
           meta: { requiresAuth: true },
         },
@@ -159,12 +179,6 @@ const router = createRouter({
           name: "legal-community-convention",
           component: () => import("../views/legal/LegalView.vue"),
           meta: { legalDoc: "community-convention" },
-        },
-        {
-          path: "legal/minor-protection",
-          name: "legal-minor-protection",
-          component: () => import("../views/legal/LegalView.vue"),
-          meta: { legalDoc: "minor-protection" },
         },
         {
           path: "settings",
@@ -196,12 +210,12 @@ router.beforeEach(async (to) => {
     if (ticket) {
       try {
         const data = await exchangeHandoffTicket(ticket);
-        if (data.role !== 1 || !data.token) {
+        if (!hasAdminAccess(data) || !data.token) {
           throw new Error("该账号没有后台管理权限");
         }
         setAdminAuth(data);
       } catch {
-        const loggedIn = getAdminToken() && getAdminUser()?.role === 1;
+        const loggedIn = getAdminToken() && hasAdminAccess(getAdminUser());
         if (!loggedIn) {
           clearAuth();
           return { name: "login", query: { redirect: to.path } };
@@ -211,7 +225,7 @@ router.beforeEach(async (to) => {
       delete query.ticket;
       return { path: to.path, query };
     }
-    const isAdmin = getAdminUser()?.role === 1;
+    const isAdmin = hasAdminAccess(getAdminUser());
     if (!getAdminToken() || !isAdmin) {
       resetTabs();
       return { name: "login", query: { redirect: to.fullPath } };

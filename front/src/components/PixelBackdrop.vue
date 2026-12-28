@@ -24,5 +24,8 @@
     <span class="backdrop-petals" aria-hidden="true">
       <i></i><i></i><i></i><i></i><i></i><i></i>
     </span>
+    <span class="backdrop-fireflies" aria-hidden="true">
+      <i></i><i></i><i></i><i></i><i></i><i></i><i></i><i></i>
+    </span>
   </div>
 </template>

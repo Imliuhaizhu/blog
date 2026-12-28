@@ -5,6 +5,7 @@ import (
 	"blog/dao"
 	"blog/dao/auth"
 	"blog/dao/model"
+	"blog/dao/rbac"
 	"blog/helper"
 	"errors"
 	"fmt"
@@ -113,12 +114,10 @@ func (frontHandler) GetComments(c *gin.Context) {
 	}
 
 	// 评论本身只存 user_id，展示需要的昵称和头像通过关联查询补全。
-	// user_profile 可能还没有记录，所以用 LEFT JOIN，头像缺省返回空串。
 	list := make([]api.CommentItem, 0)
 	if err := dao.Db.Table(model.TableNameComment+" AS c").
-		Select("c.id, c.article_id, c.user_id, c.content, c.created_at, u.nickname, COALESCE(p.avatar, '') AS avatar").
+		Select("c.id, c.article_id, c.user_id, c.content, c.created_at, u.nickname, COALESCE(u.avatar, '') AS avatar").
 		Joins("JOIN `user` AS u ON u.id = c.user_id").
-		Joins("LEFT JOIN user_profile AS p ON p.user_id = c.user_id").
 		Where("c.article_id = ? AND c.status = ?", req.ArticleId, model.CommentStatusPublished).
 		Order("c.id DESC").
 		Limit(req.PageSize).
@@ -127,6 +126,17 @@ func (frontHandler) GetComments(c *gin.Context) {
 		log.Printf("查询评论列表失败 article_id=%d: %v", req.ArticleId, err)
 		helper.Error(c, 1, "获取评论列表失败，请稍后重试")
 		return
+	}
+
+	if len(list) > 0 {
+		userIDs := make([]int64, 0, len(list))
+		for _, item := range list {
+			userIDs = append(userIDs, item.UserID)
+		}
+		identities := rbac.LoadDisplayIdentities(userIDs)
+		for i := range list {
+			list[i].Identity = identities[list[i].UserID].Final
+		}
 	}
 
 	helper.Success(c, api.CommentListResp{List: list, Total: int(total)}, "获取评论列表成功")
@@ -299,17 +309,12 @@ func (frontHandler) DeleteComment(c *gin.Context) {
 		helper.Error(c, 1, "删除评论失败，请稍后重试")
 		return
 	}
-	if comment.UserID != info.UID && info.Role != 1 {
+	if comment.UserID != info.UID && !info.IsAdmin {
 		helper.Error(c, 1, "只能删除自己的评论")
 		return
 	}
 
-	err = dao.Db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Where("comment_id = ?", id).Delete(&model.AIReviewLog{}).Error; err != nil {
-			return err
-		}
-		return tx.Delete(&model.Comment{}, id).Error
-	})
+	err = dao.Db.Delete(&model.Comment{}, id).Error
 	if err != nil {
 		log.Printf("删除评论失败 comment_id=%d: %v", id, err)
 		helper.Error(c, 1, "删除评论失败，请稍后重试")

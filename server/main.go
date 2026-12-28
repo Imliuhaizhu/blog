@@ -11,6 +11,7 @@ import (
 	"blog/handler/comment"
 	siteconfig "blog/handler/config"
 	"blog/handler/cyberdebate"
+	rbacHandler "blog/handler/rbac"
 	"blog/middleware"
 	"blog/router"
 	"context"
@@ -41,21 +42,16 @@ func main() {
 		log.Fatalf("TRUSTED_PROXIES 配置无效: %v", err)
 	}
 
-	// 新表由这里自动迁移创建，新增字段后重启服务即可同步表结构。
+	// 自动迁移只负责历史上由 GORM 创建的表与新增的审计日志表；
+	// article/category/tag/user/config 的表结构由迁移脚本维护，避免 AutoMigrate 反复改写旧列定义。
 	if err := dao.Db.AutoMigrate(
-		&model.UserProfile{},
 		&model.Comment{},
-		&model.ArticleLike{},
-		&model.AIReviewLog{},
 		&model.ChatMessage{},
-		&model.ChatUserState{},
-		&model.ChatReport{},
-		&model.ChatAuditLog{},
-		&model.ChatModerationLog{},
-		&model.ChatSetting{},
 		&model.CyberDebate{},
-		&model.CyberDebateMessage{},
 		&model.EmailCode{},
+		&model.Role{},
+		&model.Permission{},
+		&model.AuditLog{},
 	); err != nil {
 		panic(err)
 	}
@@ -94,6 +90,9 @@ func main() {
 	}
 	if err := siteconfig.EnsureLegalDefaults(); err != nil {
 		log.Printf("初始化协议内容默认配置失败: %v", err)
+	}
+	if err := rbacHandler.EnsureDefaults(); err != nil {
+		log.Printf("初始化 RBAC 默认角色与权限目录失败: %v", err)
 	}
 	// 评论审阅 worker 使用可取消的 context，服务关闭时一并停止。
 	workerCtx, cancelWorker := context.WithCancel(context.Background())

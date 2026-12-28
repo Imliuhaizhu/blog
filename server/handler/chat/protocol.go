@@ -64,6 +64,7 @@ type ChatPayload struct {
 	ID              int64  `json:"id"`
 	UserID          int64  `json:"user_id"`
 	Username        string `json:"username"`
+	Identity        string `json:"identity,omitempty"`
 	Avatar          string `json:"avatar,omitempty"`
 	Content         string `json:"content"`
 	ReplyToID       int64  `json:"reply_to_id,omitempty"`
@@ -192,6 +193,7 @@ func chatPayloadOf(msg StoredMessage) ChatPayload {
 		ID:              msg.ID,
 		UserID:          msg.UserID,
 		Username:        msg.Username,
+		Identity:        msg.Identity,
 		Avatar:          msg.Avatar,
 		Content:         msg.Content,
 		ReplyToID:       msg.ReplyToID,

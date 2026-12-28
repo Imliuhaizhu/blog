@@ -5,12 +5,12 @@ import (
 	"blog/dao"
 	"blog/dao/auth"
 	"blog/dao/model"
+	"blog/dao/rbac"
 	siteconfig "blog/handler/config"
 	"blog/helper"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -20,10 +20,9 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
-// GetProfile 获取当前登录管理员的个人信息，没有记录时自动创建一条空资料。
+// GetProfile 获取当前登录管理员的个人信息。
 // 请求示例：GET /admin/profile（需要管理员 Authorization: Bearer <token>）
 func (adminHandler) GetProfile(c *gin.Context) {
 	info, ok := auth.Get(c)
@@ -33,14 +32,8 @@ func (adminHandler) GetProfile(c *gin.Context) {
 	}
 
 	var user model.User
-	if err := dao.Db.Select("id, nickname, email").Where("id = ?", info.UID).First(&user).Error; err != nil {
+	if err := dao.Db.First(&user, info.UID).Error; err != nil {
 		helper.Error(c, 1, "用户不存在")
-		return
-	}
-
-	profile, err := getOrCreateProfile(info.UID)
-	if err != nil {
-		helper.Error(c, 1, "获取个人信息失败")
 		return
 	}
 	email, err := helper.DecryptEmail(user.Email)
@@ -49,7 +42,7 @@ func (adminHandler) GetProfile(c *gin.Context) {
 		return
 	}
 	user.Email = email
-	helper.Success(c, buildProfileResp(user, profile), "获取个人信息成功")
+	helper.Success(c, buildProfileResp(user), "获取个人信息成功")
 }
 
 // GetMyArticles 查询当前登录管理员名下的文章，供“个人置顶”选择使用。
@@ -61,49 +54,33 @@ func (adminHandler) GetMyArticles(c *gin.Context) {
 		return
 	}
 
-	var user model.User
-	if err := dao.Db.Select("id, nickname, email").Where("id = ?", info.UID).First(&user).Error; err != nil {
-		helper.Error(c, 1, "用户不存在")
-		return
+	var rows []struct {
+		ID         int64
+		Title      string
+		CreatedAt  time.Time
+		ViewCount  int32
+		CategoryID int64
+		TagIDsRaw  string `gorm:"column:tag_ids"`
 	}
-
-	list := make([]api.MyArticleItem, 0)
 	if err := dao.Db.Table(model.TableNameArticle).
-		Select("id, title, created_at, view_count, category_id").
-		Where("user_id = ? AND status = ?", user.ID, model.ArticleStatusPublished).
+		Select("id, title, created_at, view_count, category_id, tag_ids").
+		Where("user_id = ? AND status = ?", info.UID, model.ArticleStatusPublished).
 		Order("id desc").
 		Limit(200).
-		Scan(&list).Error; err != nil {
+		Scan(&rows).Error; err != nil {
 		helper.Error(c, 1, "获取我的文章失败")
 		return
 	}
-
-	// 批量补上每篇文章的标签，前端据此展示和检索。
-	if len(list) > 0 {
-		ids := make([]int64, 0, len(list))
-		for _, item := range list {
-			ids = append(ids, item.ID)
-		}
-		var tagRelations []model.ArticleTag
-		if err := dao.Db.Table(model.TableNameArticleTag).
-			Select("article_id, tag_id").
-			Where("article_id IN ?", ids).
-			Find(&tagRelations).Error; err != nil {
-			helper.Error(c, 1, "获取文章标签失败")
-			return
-		}
-		tagByArticle := make(map[int64][]int64, len(list))
-		for _, relation := range tagRelations {
-			tagByArticle[relation.ArticleID] = append(
-				tagByArticle[relation.ArticleID], relation.TagID,
-			)
-		}
-		for i := range list {
-			list[i].TagIDs = tagByArticle[list[i].ID]
-			if list[i].TagIDs == nil {
-				list[i].TagIDs = make([]int64, 0)
-			}
-		}
+	list := make([]api.MyArticleItem, 0, len(rows))
+	for _, row := range rows {
+		list = append(list, api.MyArticleItem{
+			ID:         row.ID,
+			Title:      row.Title,
+			CreatedAt:  row.CreatedAt,
+			ViewCount:  row.ViewCount,
+			CategoryID: row.CategoryID,
+			TagIDs:     model.ParseInt64JSON(row.TagIDsRaw),
+		})
 	}
 	helper.Success(c, api.GetMyArticlesResp{List: list}, "获取我的文章成功")
 }
@@ -132,10 +109,6 @@ func (adminHandler) UpdateProfile(c *gin.Context) {
 		helper.Error(c, 1, "现居地址不能超过 100 个字")
 		return
 	}
-	if utf8.RuneCountInString(req.Github) > 120 {
-		helper.Error(c, 1, "GitHub 信息不能超过 120 个字")
-		return
-	}
 	if utf8.RuneCountInString(req.Education) > 3000 {
 		helper.Error(c, 1, "求学经历不能超过 3000 个字")
 		return
@@ -146,7 +119,7 @@ func (adminHandler) UpdateProfile(c *gin.Context) {
 	}
 
 	var user model.User
-	if err := dao.Db.Select("id, nickname, email").Where("id = ?", info.UID).First(&user).Error; err != nil {
+	if err := dao.Db.Select("id, nickname, email").First(&user, info.UID).Error; err != nil {
 		helper.Error(c, 1, "用户不存在")
 		return
 	}
@@ -166,59 +139,46 @@ func (adminHandler) UpdateProfile(c *gin.Context) {
 		newNickname = n
 	}
 
-	profile, err := getOrCreateProfile(info.UID)
-	if err != nil {
-		helper.Error(c, 1, "获取个人信息失败")
-		return
-	}
-
-	profile.Signature = strings.TrimSpace(req.Signature)
-	profile.Address = strings.TrimSpace(req.Address)
-	profile.Github = strings.TrimSpace(req.Github)
-	profile.Education = strings.TrimSpace(req.Education)
-	profile.WorkExperience = strings.TrimSpace(req.WorkExperience)
-	profile.SocialAccounts = encodeJSON(cleanSocialAccounts(req.SocialAccounts))
-	profile.TechFields = encodeJSON(cleanStringList(req.TechFields, 20, 30))
-	profile.Hobbies = encodeJSON(cleanStringList(req.Hobbies, 20, 30))
-
 	// 置顶文章只允许选自己名下的文章，最多 10 篇，顺序按前端提交的顺序保存。
 	pinnedIDs, err := filterOwnArticleIDs(user.ID, req.PinnedArticleIDs)
 	if err != nil {
 		helper.Error(c, 1, "保存置顶文章失败，请稍后重试")
 		return
 	}
-	profile.PinnedArticles = encodeJSON(pinnedIDs)
 
-	// Save 会更新包括空字符串在内的所有字段，清空某项时也能正确落库。
-	// 昵称保存在 user 表，文章的展示作者字段也存昵称字符串；改名时只同步
-	// 归属当前用户且作者名仍是旧昵称的文章，不改动历史上署名为其他人的文章。
-	err = dao.Db.Transaction(func(tx *gorm.DB) error {
-		if newNickname != user.Nickname {
-			if err := tx.Model(&model.User{}).
-				Where("id = ?", user.ID).
-				Update("nickname", newNickname).Error; err != nil {
-				return err
-			}
-			if err := tx.Model(&model.Article{}).
-				Where("user_id = ? AND author = ?", user.ID, user.Nickname).
-				Update("author", newNickname).Error; err != nil {
-				return err
-			}
-		}
-		return tx.Save(profile).Error
-	})
-	if err != nil {
+	updates := map[string]any{
+		"nickname":        newNickname,
+		"signature":       strings.TrimSpace(req.Signature),
+		"address":         strings.TrimSpace(req.Address),
+		"education":       strings.TrimSpace(req.Education),
+		"work_experience": strings.TrimSpace(req.WorkExperience),
+		"social_accounts": encodeJSON(cleanSocialAccounts(req.SocialAccounts)),
+		"tech_fields":     encodeJSON(cleanStringList(req.TechFields, 20, 30)),
+		"hobbies":         encodeJSON(cleanStringList(req.Hobbies, 20, 30)),
+		"pinned_articles": encodeJSON(pinnedIDs),
+		"updated_at":      time.Now(),
+	}
+	// 昵称只保存在 user 表，文章展示作者统一按 user_id 关联读取，无需回刷文章表。
+	if err := dao.Db.Model(&model.User{}).Where("id = ?", user.ID).Updates(updates).Error; err != nil {
 		helper.Error(c, 1, "保存失败，请稍后重试")
 		return
 	}
 	user.Nickname = newNickname
+	user.Signature = updates["signature"].(string)
+	user.Address = updates["address"].(string)
+	user.Education = updates["education"].(string)
+	user.WorkExperience = updates["work_experience"].(string)
+	user.SocialAccounts = updates["social_accounts"].(string)
+	user.TechFields = updates["tech_fields"].(string)
+	user.Hobbies = updates["hobbies"].(string)
+	user.PinnedArticles = updates["pinned_articles"].(string)
 	email, err := helper.DecryptEmail(user.Email)
 	if err != nil {
 		helper.Error(c, 1, "保存失败，请稍后重试")
 		return
 	}
 	user.Email = email
-	helper.Success(c, buildProfileResp(user, profile), "个人信息已更新")
+	helper.Success(c, buildProfileResp(user), "个人信息已更新")
 }
 
 // UploadAvatar 上传当前登录管理员的头像，保存到 uploads/avatars 并更新资料里的头像地址。
@@ -273,15 +233,15 @@ func (adminHandler) UploadAvatar(c *gin.Context) {
 	}
 
 	url := "/uploads/avatars/" + filepath.Base(dst)
-	profile, err := getOrCreateProfile(info.UID)
-	if err != nil {
+	var user model.User
+	if err := dao.Db.Select("id, avatar").First(&user, info.UID).Error; err != nil {
 		helper.RemoveUploadFile(url)
 		helper.Error(c, 1, "获取个人信息失败")
 		return
 	}
-	oldAvatar := profile.Avatar
-	profile.Avatar = url
-	if err := dao.Db.Save(profile).Error; err != nil {
+	oldAvatar := user.Avatar
+	if err := dao.Db.Model(&model.User{}).Where("id = ?", user.ID).
+		UpdateColumns(map[string]any{"avatar": url, "updated_at": time.Now()}).Error; err != nil {
 		helper.RemoveUploadFile(url)
 		helper.Error(c, 1, "保存头像失败，请稍后重试")
 		return
@@ -292,37 +252,21 @@ func (adminHandler) UploadAvatar(c *gin.Context) {
 	helper.Success(c, api.AdminUploadAvatarResp{Avatar: url}, "头像上传成功")
 }
 
-func getOrCreateProfile(userID int64) (*model.UserProfile, error) {
-	var profile model.UserProfile
-	err := dao.Db.Where("user_id = ?", userID).First(&profile).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		profile = model.UserProfile{UserID: userID}
-		if err := dao.Db.Create(&profile).Error; err != nil {
-			return nil, err
-		}
-		return &profile, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &profile, nil
-}
-
-func buildProfileResp(user model.User, profile *model.UserProfile) api.AdminProfileResp {
+func buildProfileResp(user model.User) api.AdminProfileResp {
 	return api.AdminProfileResp{
 		UserID:         user.ID,
 		Nickname:       user.Nickname,
+		Identity:       rbac.LoadDisplayIdentity(user.ID),
 		Email:          user.Email,
-		Avatar:         profile.Avatar,
-		Signature:      profile.Signature,
-		Address:        profile.Address,
-		Github:         profile.Github,
-		Education:      profile.Education,
-		WorkExperience: profile.WorkExperience,
-		SocialAccounts: decodeSocialAccounts(profile.SocialAccounts),
-		TechFields:     decodeStringList(profile.TechFields),
-		Hobbies:        decodeStringList(profile.Hobbies),
-		PinnedArticles: loadPinnedArticles(profile.PinnedArticles),
+		Avatar:         user.Avatar,
+		Signature:      user.Signature,
+		Address:        user.Address,
+		Education:      user.Education,
+		WorkExperience: user.WorkExperience,
+		SocialAccounts: decodeSocialAccounts(user.SocialAccounts),
+		TechFields:     decodeStringList(user.TechFields),
+		Hobbies:        decodeStringList(user.Hobbies),
+		PinnedArticles: loadPinnedArticles(user.PinnedArticles),
 	}
 }
 
@@ -401,12 +345,7 @@ func loadPinnedArticles(raw string) []api.PinnedArticle {
 }
 
 func decodeInt64List(raw string) []int64 {
-	list := make([]int64, 0)
-	if raw == "" {
-		return list
-	}
-	_ = json.Unmarshal([]byte(raw), &list)
-	return list
+	return model.ParseInt64JSON(raw)
 }
 
 func encodeJSON(value any) string {
@@ -423,6 +362,9 @@ func decodeStringList(raw string) []string {
 		return list
 	}
 	_ = json.Unmarshal([]byte(raw), &list)
+	if list == nil {
+		list = make([]string, 0)
+	}
 	return list
 }
 
@@ -432,6 +374,9 @@ func decodeSocialAccounts(raw string) []api.SocialAccount {
 		return list
 	}
 	_ = json.Unmarshal([]byte(raw), &list)
+	if list == nil {
+		list = make([]api.SocialAccount, 0)
+	}
 	return list
 }
 
@@ -460,7 +405,7 @@ func cleanStringList(items []string, maxItems, maxLen int) []string {
 }
 
 func cleanSocialAccounts(items []api.SocialAccount) []api.SocialAccount {
-	result := make([]api.SocialAccount, 0, len(items))
+	result := make([]api.SocialAccount, 0)
 	for _, item := range items {
 		url := strings.TrimSpace(item.URL)
 		if url == "" {

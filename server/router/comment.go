@@ -18,12 +18,11 @@ func registerComment(r *gin.Engine, admin *gin.RouterGroup) {
 	commentGroup.DELETE("/:id", comment.Front.DeleteComment)
 
 	// 后台评论审核。
-	admin.GET("/comment/list", comment.Admin.Index)
-	admin.GET("/comment/review/stats", comment.Admin.Stats)
-	admin.PUT("/comment/:id/status", comment.Admin.UpdateStatus)
-	admin.PUT("/comment/:id/reason", comment.Admin.UpdateReason)
-	admin.POST("/comment/batch", comment.Admin.Batch)
-	admin.POST("/comment/review-pending", comment.Admin.ReReviewPending)
-	admin.POST("/comment/:id/review", comment.Admin.ReReview)
-	admin.DELETE("/comment/:id", comment.Admin.Delete)
+	admin.GET("/comment/list", middleware.RequirePermission("comment:list"), comment.Admin.Index)
+	admin.GET("/comment/review/stats", middleware.RequirePermission("comment:list"), comment.Admin.Stats)
+	admin.PUT("/comment/:id/status", middleware.RequirePermission("comment:approve", "comment:reject"), comment.Admin.UpdateStatus)
+	admin.PUT("/comment/:id/reason", middleware.RequirePermission("comment:approve", "comment:reject"), comment.Admin.UpdateReason)
+	admin.POST("/comment/batch", middleware.RequirePermission("comment:approve", "comment:reject", "comment:delete"), comment.Admin.Batch)
+	admin.POST("/comment/:id/review", middleware.RequirePermission("comment:approve", "comment:reject"), comment.Admin.ReReview)
+	admin.DELETE("/comment/:id", middleware.RequirePermission("comment:delete"), comment.Admin.Delete)
 }

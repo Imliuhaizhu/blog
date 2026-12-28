@@ -22,9 +22,9 @@ func registerProfile(r *gin.Engine, admin *gin.RouterGroup) {
 	userGroup.POST("/password/code", profile.Front.SendChangePasswordCode)
 	userGroup.PUT("/password", profile.Front.ChangePassword)
 
-	// 后台个人资料管理。
-	admin.GET("/profile", profile.Admin.GetProfile)
-	admin.PUT("/profile", profile.Admin.UpdateProfile)
-	admin.POST("/profile/avatar", profile.Admin.UploadAvatar)
-	admin.GET("/profile/articles", profile.Admin.GetMyArticles)
+	// 后台个人资料管理：读取资料用于后台布局展示，任意后台用户可访问；编辑需要资料权限。
+	admin.GET("/profile", middleware.RequireAdminAccess, profile.Admin.GetProfile)
+	admin.PUT("/profile", middleware.RequirePermission("profile:update"), profile.Admin.UpdateProfile)
+	admin.POST("/profile/avatar", middleware.RequirePermission("profile:update"), profile.Admin.UploadAvatar)
+	admin.GET("/profile/articles", middleware.RequirePermission("profile:update"), profile.Admin.GetMyArticles)
 }

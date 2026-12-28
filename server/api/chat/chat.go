@@ -16,6 +16,7 @@ type MessageItem struct {
 	ID              int64  `json:"id" description:"消息 ID"`
 	UserID          int64  `json:"user_id" description:"发送消息的用户 ID"`
 	Username        string `json:"username" description:"发送消息的用户昵称"`
+	Identity        string `json:"identity,omitempty" description:"发送消息的用户身份标识，空表示无"`
 	Avatar          string `json:"avatar,omitempty" description:"发送消息的用户头像地址"`
 	Content         string `json:"content" description:"消息正文"`
 	ReplyToID       int64  `json:"reply_to_id,omitempty" description:"被引用消息的 ID"`
@@ -45,6 +46,7 @@ type GetMeReq struct{}
 type GetMeResp struct {
 	ID              int64      `json:"id" description:"用户 ID"`
 	Nickname        string     `json:"nickname" description:"用户昵称"`
+	Identity        string     `json:"identity" description:"当前用户对外展示的身份标识，空表示无"`
 	Role            int32      `json:"role" description:"用户角色：0 读者，1 管理员"`
 	RealNameStatus  int8       `json:"real_name_status" description:"实名认证状态：0 未认证，1 已认证"`
 	MutedUntil      *time.Time `json:"muted_until" description:"禁言截止时间，未禁言为 null"`
@@ -234,36 +236,6 @@ type AdminListMessagesResp struct {
 	PageSize int                `json:"pageSize" description:"每页条数"`
 }
 
-// AdminUserItem 是后台「全部用户」列表条目。
-type AdminUserItem struct {
-	UserID        int64      `gorm:"column:user_id" json:"user_id" description:"用户 ID"`
-	Username      string     `gorm:"column:username" json:"username" description:"用户昵称"`
-	Email         string     `gorm:"column:email" json:"email" description:"用户绑定邮箱"`
-	Role          int32      `gorm:"column:role" json:"role" description:"用户角色：0 读者，1 管理员"`
-	CreatedAt     time.Time  `gorm:"column:created_at" json:"created_at" description:"用户注册时间"`
-	BannedForever bool       `gorm:"column:banned_forever" json:"banned_forever" description:"是否被永久封禁"`
-	BannedUntil   *time.Time `gorm:"column:banned_until" json:"banned_until" description:"限时封禁解封时间"`
-	BannedAt      *time.Time `gorm:"column:banned_at" json:"banned_at" description:"封禁时间"`
-	BanReason     string     `gorm:"column:ban_reason" json:"ban_reason" description:"封禁原因"`
-	MutedUntil    *time.Time `gorm:"column:muted_until" json:"muted_until" description:"禁言截止时间"`
-}
-
-// AdminListUsersReq 是后台用户列表查询参数。
-type AdminListUsersReq struct {
-	Page     int    `form:"page" description:"页码，从 1 开始"`
-	PageSize int    `form:"pageSize" description:"每页条数，默认 10，最大 100"`
-	Keyword  string `form:"keyword" description:"用户 ID、昵称或邮箱搜索关键字"`
-	Status   string `form:"status" description:"用户状态筛选：空串表示全部，-1 全部，0 正常，1 禁言中，2 封禁中"`
-}
-
-// AdminListUsersResp 是后台用户列表响应。
-type AdminListUsersResp struct {
-	List     []AdminUserItem `json:"list" description:"当前页用户列表"`
-	Total    int64           `json:"total" description:"符合条件的用户总数"`
-	Page     int             `json:"page" description:"当前页码"`
-	PageSize int             `json:"pageSize" description:"每页条数"`
-}
-
 // UserCommentItem 是后台查看用户最近评论的条目。
 type UserCommentItem struct {
 	ID           int64     `gorm:"column:id" json:"id" description:"评论 ID"`
@@ -292,6 +264,7 @@ type AdminUserCommentsResp struct {
 type OnlineUser struct {
 	UserID      int64      `json:"user_id" description:"在线用户 ID"`
 	Username    string     `json:"username" description:"在线用户昵称"`
+	Identity    string     `json:"identity" description:"在线用户身份标识，空表示无"`
 	Role        int32      `json:"role" description:"用户角色：0 读者，1 管理员"`
 	Connections int        `json:"connections" description:"该用户当前 WebSocket 连接数"`
 	ConnectedAt time.Time  `json:"connected_at" description:"首次连接时间"`

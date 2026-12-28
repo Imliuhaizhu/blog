@@ -36,10 +36,27 @@ cd E:\blog\front && npm run dev
 - 内容审核只有本地敏感词兜底列表，未接入第三方内容审核服务；
 - IP 归属地仅预留字段，未接入 GeoIP 服务，前端暂不展示；
 - 账号注销功能已移除，当前不支持用户自助注销；一键防护/屏蔽仍为浏览器 `localStorage` 演示实现，未落库；
-- 用户协议、隐私政策、社区公约、未成年人保护提示页面为模板，含【】占位内容，须法务审核。
+- 用户协议、隐私政策、社区公约页面为模板，含【】占位内容，须法务审核。
 
 ### 上线前必须补齐
 
 - 接入真实实名核验与第三方内容审核 + 人工复核、日志留存不少于 6 个月（归档/防篡改/访问控制）、IP 归属地服务、账号注销与匿名化；
 - 完成 ICP 备案、公安联网备案、等保/安全评估（如适用）；协议与规则文本经法务审核并替换全部【】占位内容；
 - 部署 HTTPS/WSS，配置 `CHAT_ALLOWED_ORIGINS` 为正式域名，反向代理同时转发 `/api` 与 `/ws`。
+
+## RBAC 分权管理（v2）
+
+- 表结构：`role`（角色，内置 admin 不可改/停用/删）、`permission`（目录 1 → 菜单 2 → 操作 3 三层）、`user_role`、`role_permission`、`admin_audit_log`；均在 `dao/model/rbac.go`，启动时 `AutoMigrate` 自动建表。
+- 种子数据：`handler/rbac/seed.go` 的 `EnsureDefaults` 幂等初始化 3 个目录 + 9 个菜单 + 44 个操作（共 56 行，可授权 53 项），只内置 `admin` 角色，并把旧 `user.role = 1` 的用户迁移到 `user_role`。其余角色全部在后台自定义创建，编码自动生成 `custom_N`。种子权限节点只在数据库缺失该标识时插入，不覆盖后台手动修改；删除的节点不会被重启恢复。
+- 权限节点管理：代码新增需要鉴权的功能后，在后台“权限节点”页维护对应的目录/菜单/操作节点（权限标识需与 `RequirePermission` 使用的权限码一致），再在角色配置中勾选授权；不再使用的节点可直接删除，删除会同步清理角色授权并软删除（`permission.deleted_at`），重启后不会被种子数据复活。停用目录或菜单会级联停用其下级节点，停用节点立即退出鉴权。
+- 鉴权：JWT 只保留 `uid` + `ver`；`AuthRequired` 从 `dao/rbac` 加载用户身份缓存（30 秒 TTL，变更时清空）。路由用 `middleware.RequirePermission("article:delete", ...)` 按权限码校验，内置 admin 直接放行；聊天室管理接口使用 `middleware.ChatRequirePermission` 返回真实 HTTP 403。
+- 后台接口（均在 `/admin` 组下）：
+  - `GET /admin/me/permissions`：当前用户权限码与可访问菜单
+  - `GET /admin/permission/tree`：启用中的权限树，供角色配置勾选（`permission:list` / `role:list`）
+  - `GET /admin/permission/list`：完整权限树（含停用节点）；`POST /admin/permission/create`、`PUT /admin/permission/update`、`DELETE /admin/permission/:id`：权限节点增删改（`permission:list` / `permission:create` / `permission:update` / `permission:delete`）
+  - `GET /admin/role/list`、`POST /admin/role/create`、`PUT /admin/role/update`、`DELETE /admin/role/:id`、`GET /admin/role/permissions`、`PUT /admin/role/permissions`
+  - `GET /admin/user/list`、`PUT /admin/user/roles`（禁止修改自己角色、至少保留一个超级管理员、变更后递增 token_version）
+  - `PUT /admin/user/identity`（需要 `user:update-identity` 权限）：设置或清空用户自定义身份标识；不设置时默认跟随排序最靠前的启用角色名（admin 默认“超级管理员”），留空保存恢复默认角色身份。身份标识通过 `user_profile.identity` 存储，并随 `/get_my_profile`、`/get_profile`、评论列表、聊天历史与 WebSocket 消息下发给所有用户展示。
+- 后台页面：`/admin/users`（用户管理：搜索、角色筛选、分配角色）与 `/admin/roles`（角色权限：角色管理页签支持自定义角色新建/复制模板/编辑/启停/删除、权限树勾选；权限节点页签支持目录/菜单/操作节点的增删改与启停）；侧边栏菜单按 `/admin/me/permissions` 返回结果过滤。
+- 权限映射要点：文章/评论/分类/标签/配置按模块动作映射；配置写操作共用 `config:update`；聊天室管理按 `chat:list` / `chat:mute` / `chat:ban` / `chat:delete-message` / `chat:handle-report` 拆分。
+- 兼容说明：登录与票据响应保留旧 `role` 字段（1 仅超级管理员），新增 `is_admin`、`permissions`、`has_admin_access`；旧 `user.role` 列暂保留只用于管理员迁移，不再参与鉴权。上线或本地验证时需重启后端进程加载新路由与种子数据。

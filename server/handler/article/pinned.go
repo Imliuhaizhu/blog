@@ -5,13 +5,10 @@ import (
 	"blog/dao"
 	"blog/dao/model"
 	"blog/helper"
-	"encoding/json"
-	"errors"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 // GetPinnedArticles 按个人资料里保存的顺序返回站点管理员设置的置顶文章，
@@ -27,9 +24,14 @@ func (frontHandler) GetPinnedArticles(c *gin.Context) {
 	}
 
 	articles := make([]model.Article, 0, len(ids))
-	if err := dao.Db.Select("id, title, author, category_id, content, created_at, view_count").
+	if err := dao.Db.Select("id, user_id, title, category_id, content, created_at, view_count, tag_ids").
 		Where("id IN ? AND status = ?", ids, model.ArticleStatusPublished).
 		Find(&articles).Error; err != nil {
+		helper.Error(c, 1, "获取置顶文章失败")
+		return
+	}
+	authors, err := loadAuthorNames(articles)
+	if err != nil {
 		helper.Error(c, 1, "获取置顶文章失败")
 		return
 	}
@@ -54,26 +56,18 @@ func (frontHandler) GetPinnedArticles(c *gin.Context) {
 		}
 	}
 
-	tagRows := make([]struct {
-		ArticleID int64
-		ID        int64
-		Name      string
-	}, 0)
-	if err := dao.Db.Table(model.TableNameArticleTag).
-		Select("article_tag.article_id, tag.id, tag.name").
-		Joins("JOIN tag ON tag.id = article_tag.tag_id").
-		Where("article_tag.article_id IN ?", ids).
-		Order("tag.id asc").
-		Scan(&tagRows).Error; err != nil {
+	tagItems, err := loadTagsByArticle(articles)
+	if err != nil {
 		helper.Error(c, 1, "获取置顶文章失败")
 		return
 	}
-	tagsByArticle := make(map[int64][]api.PinnedArticleTag)
-	for _, row := range tagRows {
-		tagsByArticle[row.ArticleID] = append(tagsByArticle[row.ArticleID], api.PinnedArticleTag{
-			ID:   row.ID,
-			Name: row.Name,
-		})
+	tagsByArticle := make(map[int64][]api.PinnedArticleTag, len(articles))
+	for articleID, items := range tagItems {
+		tags := make([]api.PinnedArticleTag, 0, len(items))
+		for _, item := range items {
+			tags = append(tags, api.PinnedArticleTag{ID: item.ID, Name: item.Name})
+		}
+		tagsByArticle[articleID] = tags
 	}
 
 	for _, id := range ids {
@@ -88,7 +82,7 @@ func (frontHandler) GetPinnedArticles(c *gin.Context) {
 		list = append(list, api.PinnedArticleItem{
 			ID:           article.ID,
 			Title:        article.Title,
-			Author:       article.Author,
+			Author:       authors[article.UserID],
 			CategoryID:   article.CategoryID,
 			CategoryName: categoryNames[article.CategoryID],
 			Summary:      buildArticleSummary(article.Content, 60),
@@ -102,32 +96,23 @@ func (frontHandler) GetPinnedArticles(c *gin.Context) {
 
 // loadPinnedArticleIDs 读取站点管理员个人资料里保存的置顶文章 ID 顺序。
 func loadPinnedArticleIDs() []int64 {
+	var adminRole model.Role
+	if err := dao.Db.Select("id").
+		Where("code = ? AND status = ?", model.AdminRoleCode, model.RoleStatusEnabled).
+		First(&adminRole).Error; err != nil {
+		return nil
+	}
+
 	var user model.User
-	err := dao.Db.Select("id").
-		Where("role = ?", 1).
+	err := dao.Db.Model(&model.User{}).
+		Select("id, pinned_articles").
+		Where("JSON_CONTAINS(role_ids, ?)", model.JSONContainsArg(adminRole.ID)).
 		Order("id asc").
 		First(&user).Error
 	if err != nil {
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil
-		}
 		return nil
 	}
-
-	var profile model.UserProfile
-	err = dao.Db.Select("pinned_articles").
-		Where("user_id = ?", user.ID).
-		First(&profile).Error
-	if err != nil {
-		return nil
-	}
-
-	ids := make([]int64, 0)
-	if profile.PinnedArticles == "" {
-		return ids
-	}
-	_ = json.Unmarshal([]byte(profile.PinnedArticles), &ids)
-	return ids
+	return model.ParseInt64JSON(user.PinnedArticles)
 }
 
 // buildArticleSummary 合并正文中的换行和连续空白，并按字符数截断生成摘要。

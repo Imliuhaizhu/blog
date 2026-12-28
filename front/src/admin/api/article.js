@@ -50,3 +50,7 @@ export function uploadArticleImage(file) {
 export function aiAssistArticle(payload) {
   return request("/admin/article/ai-assist", { method: "POST", body: payload });
 }
+
+export function fetchArticleAIPrompts() {
+  return request("/admin/article/ai-prompts");
+}

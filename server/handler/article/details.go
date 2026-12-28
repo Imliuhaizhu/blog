@@ -92,23 +92,33 @@ func (frontHandler) GetDetails(c *gin.Context) {
 		return
 	}
 
-	// 查询文章关联的标签：article_tag 表维护文章与标签的多对多关系，
-	// 用 JOIN 一次取出标签的 id 和名称。
-	var tags []model.Tag
-	if err := dao.Db.Table(model.TableNameTag).
-		Select("tag.id, tag.name").
-		Joins("JOIN article_tag ON article_tag.tag_id = tag.id").
-		Where("article_tag.article_id = ?", a.ID).
-		Find(&tags).Error; err != nil {
-		log.Printf("查询文章标签失败 article_id=%d: %v", a.ID, err)
-		helper.Error(c, 1, "获取文章失败，请稍后重试")
-		return
+	// 根据文章行的 tag_ids JSON 列表查询标签的 id 和名称。
+	tags := make([]model.Tag, 0, len(a.TagIDList()))
+	if tagIDs := a.TagIDList(); len(tagIDs) > 0 {
+		if err := dao.Db.Table(model.TableNameTag).
+			Select("id, name").
+			Where("id IN ?", tagIDs).
+			Order("id ASC").
+			Find(&tags).Error; err != nil {
+			log.Printf("查询文章标签失败 article_id=%d: %v", a.ID, err)
+			helper.Error(c, 1, "获取文章失败，请稍后重试")
+			return
+		}
 	}
 
 	site := siteconfig.Get()
 	link := buildArticleLink(site.FrontendURL, a.ID)
+	authors, err := loadAuthorNames([]model.Article{a})
+	if err != nil {
+		log.Printf("查询文章作者失败 article_id=%d: %v", a.ID, err)
+		helper.Error(c, 1, "获取文章失败，请稍后重试")
+		return
+	}
+	author := authors[a.UserID]
+	likedUserIDs := a.LikedUserIDList()
+	likeCount := int32(len(likedUserIDs))
 	copyright := api.ArticleCopyright{
-		Author:     a.Author,
+		Author:     author,
 		Link:       link,
 		License:    site.ArticleLicense,
 		LicenseURL: site.ArticleLicenseURL,
@@ -118,16 +128,11 @@ func (frontHandler) GetDetails(c *gin.Context) {
 	// 已登录用户查询是否点过赞；未登录或令牌无效时 auth.Get 取不到信息，视为未点赞。
 	liked := false
 	if info, ok := auth.Get(c); ok {
-		var count int64
-		if err := dao.Db.Model(&model.ArticleLike{}).
-			Where("article_id = ? AND user_id = ?", a.ID, info.UID).
-			Count(&count).Error; err == nil && count > 0 {
-			liked = true
-		}
+		liked = model.ContainsInt64(likedUserIDs, info.UID)
 	}
 
 	resp := &api.GetDetailsResp{
-		Article:   articleItemFromModel(a),
+		Article:   articleItemFromModel(a, author, likeCount),
 		Tags:      tagItemsFromModel(tags),
 		Link:      link,
 		Liked:     liked,

@@ -11,12 +11,11 @@ var legalConfigKeys = map[string]string{
 	"user-agreement":       "legal.user_agreement",
 	"privacy-policy":       "legal.privacy_policy",
 	"community-convention": "legal.community_convention",
-	"minor-protection":     "legal.minor_protection",
 }
 
 // EnsureLegalDefaults 确保 config 表存在协议页面默认内容。
 func EnsureLegalDefaults() error {
-	order := []string{"user-agreement", "privacy-policy", "community-convention", "minor-protection"}
+	order := []string{"user-agreement", "privacy-policy", "community-convention"}
 	defaults := make([]model.Config, 0, len(order))
 	for _, slug := range order {
 		defaults = append(defaults, model.Config{

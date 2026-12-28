@@ -10,13 +10,10 @@ import (
 )
 
 // CompleteArticle 根据标题和已有正文生成需要追加到末尾的补全/续写内容；
-// prompt 是本次请求的完整补全提示词，为空时依次回退到配置提示词和内置默认提示词。
+// prompt 是本次请求的完整补全提示词，为空时使用内置默认提示词。
 func CompleteArticle(ctx context.Context, settings ArticleAISettings, title, content, prompt string) (string, error) {
 	systemPrompt := strings.TrimSpace(prompt)
 	if systemPrompt == "" {
-		systemPrompt = settings.ArticleCompletePrompt
-	}
-	if strings.TrimSpace(systemPrompt) == "" {
 		systemPrompt = DefaultArticleCompletePrompt
 	}
 	userPrompt := fmt.Sprintf(
@@ -32,13 +29,10 @@ func CompleteArticle(ctx context.Context, settings ArticleAISettings, title, con
 }
 
 // PolishArticle 在保留原意和 Markdown 结构的前提下润色整篇正文；
-// prompt 是本次请求的完整润色提示词，为空时依次回退到配置提示词和内置默认提示词。
+// prompt 是本次请求的完整润色提示词，为空时使用内置默认提示词。
 func PolishArticle(ctx context.Context, settings ArticleAISettings, title, content, prompt string) (string, error) {
 	systemPrompt := strings.TrimSpace(prompt)
 	if systemPrompt == "" {
-		systemPrompt = settings.ArticlePolishPrompt
-	}
-	if strings.TrimSpace(systemPrompt) == "" {
 		systemPrompt = DefaultArticlePolishPrompt
 	}
 	userPrompt := fmt.Sprintf(

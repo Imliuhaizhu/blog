@@ -21,12 +21,13 @@ func registerArticle(r *gin.Engine, admin *gin.RouterGroup) {
 	r.GET("/get_pinned_articles", article.Front.GetPinnedArticles)
 
 	// 后台文章管理。
-	admin.GET("/article/list", article.Admin.Index)
-	admin.GET("/article/stats", article.Admin.Stats)
-	admin.POST("/article", article.Admin.Create)
-	admin.POST("/article/image", article.Admin.UploadImage)
-	admin.POST("/article/ai-assist", article.Admin.AIAssist)
-	admin.GET("/article/:id", article.Admin.Edit)
-	admin.PUT("/article/:id", article.Admin.Update)
-	admin.DELETE("/article/:id", article.Admin.Delete)
+	admin.GET("/article/list", middleware.RequirePermission("article:list"), article.Admin.Index)
+	admin.GET("/article/stats", middleware.RequirePermission("article:list"), article.Admin.Stats)
+	admin.POST("/article", middleware.RequirePermission("article:create"), article.Admin.Create)
+	admin.POST("/article/image", middleware.RequirePermission("article:create", "article:update"), article.Admin.UploadImage)
+	admin.POST("/article/ai-assist", middleware.RequirePermission("article:create", "article:update"), article.Admin.AIAssist)
+	admin.GET("/article/ai-prompts", middleware.RequirePermission("article:create", "article:update"), article.Admin.AIPrompts)
+	admin.GET("/article/:id", middleware.RequirePermission("article:list", "article:update"), article.Admin.Edit)
+	admin.PUT("/article/:id", middleware.RequirePermission("article:update", "article:pin"), article.Admin.Update)
+	admin.DELETE("/article/:id", middleware.RequirePermission("article:delete"), article.Admin.Delete)
 }

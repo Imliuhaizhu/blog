@@ -3,20 +3,20 @@ package chat
 import (
 	api "blog/api/chat"
 	"blog/dao"
+	"blog/dao/authstate"
 	"blog/dao/model"
-	"blog/helper"
+	"blog/dao/rbac"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log"
-	"net/http"
-	"strconv"
+	"sort"
 	"strings"
-	"sync"
 	"time"
 	"unicode/utf8"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 var (
@@ -33,10 +33,11 @@ var (
 	ErrUserNotMuted    = errors.New("该用户当前不在禁言中")
 )
 
-// User 是聊天室使用的用户状态快照（来自博客 user 表 + chat_user_states 扩展表）。
+// User 是聊天室使用的用户状态快照（来自合并后的 user 表）。
 type User struct {
 	ID             int64
 	Nickname       string
+	Identity       string
 	Avatar         string
 	Role           int32
 	TokenVersion   int
@@ -74,6 +75,7 @@ type StoredMessage struct {
 	ID              int64
 	UserID          int64
 	Username        string
+	Identity        string
 	Avatar          string
 	Content         string
 	ReplyToID       int64
@@ -116,133 +118,40 @@ func GetReplySnapshot(messageID int64) (*ReplySnapshot, error) {
 	}, nil
 }
 
-// LoadUserState 读取用户与聊天室扩展状态；扩展表没有记录时按默认状态处理。
+// LoadUserState 读取用户及聊天室相关状态（全部来自 user 表）。
 func LoadUserState(uid int64) (*User, error) {
 	var u model.User
-	if err := dao.Db.Select("id, nickname, role").First(&u, uid).Error; err != nil {
+	err := dao.Db.Select("id, nickname, avatar, real_name_status, muted_until, token_version, banned_forever, banned_until, deleted_at").
+		First(&u, uid).Error
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrUserNotFound
 		}
 		return nil, err
 	}
 
-	var profile model.UserProfile
-	if err := dao.Db.Select("avatar").Where("user_id = ?", uid).First(&profile).Error; err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
+	role := int32(0)
+	if rbac.IsAdminUser(u.ID) {
+		role = 1
 	}
-
-	var st model.ChatUserState
-	err := dao.Db.Where("user_id = ?", uid).First(&st).Error
-	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
-	}
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		st = model.ChatUserState{UserID: uid}
-	}
-
+	deleted := u.DeletedAt != nil && !u.DeletedAt.IsZero()
 	user := &User{
 		ID:             u.ID,
 		Nickname:       u.Nickname,
-		Avatar:         profile.Avatar,
-		Role:           u.Role,
-		TokenVersion:   st.TokenVersion,
-		RealNameStatus: st.RealNameStatus,
-		MutedUntil:     st.MutedUntil,
-		BannedForever:  st.BannedForever,
-		BannedUntil:    st.BannedUntil,
-		Deleted:        st.DeletedAt != nil && !st.DeletedAt.IsZero(),
+		Identity:       rbac.LoadDisplayIdentity(u.ID),
+		Avatar:         u.Avatar,
+		Role:           role,
+		TokenVersion:   u.TokenVersion,
+		RealNameStatus: u.RealNameStatus,
+		MutedUntil:     u.MutedUntil,
+		BannedForever:  u.BannedForever,
+		BannedUntil:    u.BannedUntil,
+		Deleted:        deleted,
 	}
 	return user, nil
 }
 
-// authStateRecord 缓存 chat_user_states 中与鉴权相关的字段，减少每个鉴权请求的数据库查询。
-// 状态变更（封禁/解封/登出递增版本等）时会主动失效对应缓存，未覆盖的外部变更最多延迟 5 秒生效。
-type authStateRecord struct {
-	tokenVersion  int
-	bannedForever bool
-	bannedUntil   *time.Time
-	deleted       bool
-	notFound      bool
-	expires       time.Time
-}
-
-const authStateCacheTTL = 5 * time.Second
-
-var authStateCache sync.Map // map[int64]authStateRecord
-
-func invalidateAuthState(uid int64) {
-	authStateCache.Delete(uid)
-}
-
-// InvalidateAuthState 清除指定用户的鉴权状态缓存；在事务中直接改写 chat_user_states 后调用，
-// 保证新状态立即生效。
-func InvalidateAuthState(uid int64) {
-	invalidateAuthState(uid)
-}
-
-// CheckAuthState 校验账号封禁状态与 token_version，供博客鉴权中间件与登录接口复用。
-// 返回 status=0 表示正常；401 表示令牌版本失效或账号不可用；403 表示账号被封禁；500 表示系统错误。
-func CheckAuthState(uid int64, ver int) (int, string) {
-	now := time.Now()
-	rec, ok := authStateCache.Load(uid)
-	var cached authStateRecord
-	if ok {
-		cached = rec.(authStateRecord)
-		if !now.Before(cached.expires) {
-			authStateCache.Delete(uid)
-			ok = false
-		}
-	}
-	if !ok {
-		var st model.ChatUserState
-		err := dao.Db.Select("user_id, token_version, banned_forever, banned_until, deleted_at").Where("user_id = ?", uid).First(&st).Error
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			cached = authStateRecord{notFound: true, expires: now.Add(authStateCacheTTL)}
-		} else if err != nil {
-			return http.StatusInternalServerError, "服务暂时不可用"
-		} else {
-			cached = authStateRecord{
-				tokenVersion:  st.TokenVersion,
-				bannedForever: st.BannedForever,
-				bannedUntil:   st.BannedUntil,
-				deleted:       st.DeletedAt != nil && !st.DeletedAt.IsZero(),
-				expires:       now.Add(authStateCacheTTL),
-			}
-		}
-		authStateCache.Store(uid, cached)
-	}
-
-	if cached.notFound {
-		if ver != 0 {
-			return http.StatusUnauthorized, "登录状态已失效，请重新登录"
-		}
-		return 0, ""
-	}
-	if cached.deleted {
-		return http.StatusUnauthorized, "账号不可用"
-	}
-	if cached.bannedForever {
-		return http.StatusForbidden, "账号已被永久封禁"
-	}
-	if cached.bannedUntil != nil && now.Before(*cached.bannedUntil) {
-		return http.StatusForbidden, fmt.Sprintf("账号已被封禁，解除时间：%s", cached.bannedUntil.Format("2006-01-02 15:04"))
-	}
-	if cached.tokenVersion != ver {
-		return http.StatusUnauthorized, "登录状态已失效，请重新登录"
-	}
-	return 0, ""
-}
-
-// GetTokenVersion 读取用户的聊天室令牌版本，没有扩展状态时返回 0。
-func GetTokenVersion(uid int64) int {
-	var st model.ChatUserState
-	if err := dao.Db.Select("user_id, token_version").Where("user_id = ?", uid).First(&st).Error; err != nil {
-		return 0
-	}
-	return st.TokenVersion
-}
-
-// RecordAudit 写入审计日志；失败只记录到标准日志，不影响主流程。
+// RecordAudit 写入统一审计日志（module=chat）；失败只记录到标准日志，不影响主流程。
 func RecordAudit(actorID int64, action, targetType string, targetID *int64, detail map[string]any, ip string) {
 	payload := "{}"
 	if len(detail) > 0 {
@@ -250,11 +159,16 @@ func RecordAudit(actorID int64, action, targetType string, targetID *int64, deta
 			payload = string(data)
 		}
 	}
-	entry := model.ChatAuditLog{
+	tid := int64(0)
+	if targetID != nil {
+		tid = *targetID
+	}
+	entry := model.AuditLog{
+		Module:     model.AuditModuleChat,
 		ActorID:    actorID,
 		Action:     action,
 		TargetType: targetType,
-		TargetID:   targetID,
+		TargetID:   tid,
 		Detail:     payload,
 		IP:         truncateRunes(ip, 64),
 	}
@@ -263,14 +177,25 @@ func RecordAudit(actorID int64, action, targetType string, targetID *int64, deta
 	}
 }
 
-// RecordModeration 写入内容审核/处置记录。
+// RecordModeration 写入内容审核/处置记录（module=chat_moderation）。
 func RecordModeration(userID int64, messageID *int64, source, action, detail string) {
-	entry := model.ChatModerationLog{
-		UserID:    userID,
-		MessageID: messageID,
-		Source:    source,
-		Action:    action,
-		Detail:    truncateRunes(detail, 255),
+	targetType := "user"
+	targetID := userID
+	if messageID != nil {
+		targetType = "message"
+		targetID = *messageID
+	}
+	payload, _ := json.Marshal(map[string]any{
+		"source": source,
+		"detail": truncateRunes(detail, 255),
+	})
+	entry := model.AuditLog{
+		Module:     model.AuditModuleChatModeration,
+		ActorID:    userID,
+		Action:     action,
+		TargetType: targetType,
+		TargetID:   targetID,
+		Detail:     string(payload),
 	}
 	if err := dao.Db.Create(&entry).Error; err != nil {
 		log.Printf("写入聊天室审核记录失败: %v", err)
@@ -301,6 +226,7 @@ func SaveMessage(user *User, clientMsgID, content, ipRegion string, reply *Reply
 		Content:     content,
 		Status:      model.ChatMessageStatusNormal,
 		IPRegion:    ipRegion,
+		Reports:     "[]",
 		CreatedAt:   time.Now(),
 	}
 	if reply != nil {
@@ -319,6 +245,7 @@ func SaveMessage(user *User, clientMsgID, content, ipRegion string, reply *Reply
 		ID:              record.ID,
 		UserID:          user.ID,
 		Username:        user.Nickname,
+		Identity:        user.Identity,
 		Avatar:          user.Avatar,
 		Content:         record.Content,
 		ReplyToID:       record.ReplyToID,
@@ -346,21 +273,26 @@ func queryMessages(baseQuery func(*gorm.DB) *gorm.DB, order string, limit int) (
 	var rows []messageRow
 	query := dao.Db.Table("chat_messages AS m").
 		Select("m.id, m.user_id, COALESCE(NULLIF(u.nickname, ''), '已注销用户') AS username, "+
-			"COALESCE(p.avatar, '') AS avatar, m.content, "+
+			"COALESCE(u.avatar, '') AS avatar, m.content, "+
 			"m.reply_to_id, m.reply_to_username, m.reply_to_content, m.ip_region, m.created_at").
 		Joins("LEFT JOIN `user` AS u ON u.id = m.user_id").
-		Joins("LEFT JOIN user_profile AS p ON p.user_id = m.user_id").
 		Where("m.status = ?", model.ChatMessageStatusNormal)
 	query = baseQuery(query)
 	if err := query.Order(order).Limit(limit).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
 	list := make([]StoredMessage, 0, len(rows))
+	userIDs := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		userIDs = append(userIDs, row.UserID)
+	}
+	identities := rbac.LoadDisplayIdentities(userIDs)
 	for _, row := range rows {
 		list = append(list, StoredMessage{
 			ID:              row.ID,
 			UserID:          row.UserID,
 			Username:        row.Username,
+			Identity:        identities[row.UserID].Final,
 			Avatar:          row.Avatar,
 			Content:         row.Content,
 			ReplyToID:       row.ReplyToID,
@@ -449,54 +381,100 @@ func RecallMessage(messageID, userID int64) error {
 	return nil
 }
 
-// CreateReport 创建举报工单。
+// CreateReport 在消息行的 reports JSON 中追加一条举报记录并返回举报 ID。
 func CreateReport(messageID, reporterID int64, reason string) (int64, error) {
-	var msg model.ChatMessage
-	if err := dao.Db.Select("id, user_id, status").First(&msg, messageID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return 0, ErrMessageNotFound
+	var reportID int64
+	err := dao.Db.Transaction(func(tx *gorm.DB) error {
+		var msg model.ChatMessage
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id, user_id, status, reports").
+			First(&msg, messageID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrMessageNotFound
+			}
+			return err
 		}
+		if msg.Status != model.ChatMessageStatusNormal {
+			return ErrMessageNotFound
+		}
+		if msg.UserID == reporterID {
+			return ErrSelfReport
+		}
+		reports := msg.ReportList()
+		for _, item := range reports {
+			if item.ReporterID == reporterID {
+				return ErrDuplicateReport
+			}
+		}
+		reportID = messageID*1000 + int64(len(reports)+1)
+		reports = append(reports, model.ChatReportEntry{
+			ID:         reportID,
+			ReporterID: reporterID,
+			Reason:     reason,
+			Status:     model.ChatReportStatusPending,
+			CreatedAt:  time.Now(),
+		})
+		return tx.Model(&model.ChatMessage{}).
+			Where("id = ?", messageID).
+			UpdateColumn("reports", model.EncodeReports(reports)).Error
+	})
+	if err != nil {
 		return 0, err
 	}
-	if msg.Status != model.ChatMessageStatusNormal {
-		return 0, ErrMessageNotFound
-	}
-	if msg.UserID == reporterID {
-		return 0, ErrSelfReport
-	}
-	report := model.ChatReport{
-		MessageID:  messageID,
-		ReporterID: reporterID,
-		Reason:     reason,
-		Status:     model.ChatReportStatusPending,
-		CreatedAt:  time.Now(),
-	}
-	if err := dao.Db.Create(&report).Error; err != nil {
-		if isDuplicateErr(err) {
-			return 0, ErrDuplicateReport
-		}
-		return 0, err
-	}
-	return report.ID, nil
+	return reportID, nil
 }
 
 func ListReports(status int8, limit int) ([]api.ReportItem, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
-	items := make([]api.ReportItem, 0)
-	query := dao.Db.Table("chat_reports AS r").
-		Select("r.id, r.message_id, r.reporter_id, r.reason, r.status, r.handled_by, r.handled_at, r.created_at, " +
-			"COALESCE(m.content, '') AS message_content, " +
-			"COALESCE(NULLIF(u.nickname, ''), '已注销用户') AS message_username, " +
-			"COALESCE(m.status, 0) AS message_status, COALESCE(m.user_id, 0) AS message_user_id").
-		Joins("LEFT JOIN chat_messages AS m ON m.id = r.message_id").
-		Joins("LEFT JOIN `user` AS u ON u.id = m.user_id")
-	if status >= 0 {
-		query = query.Where("r.status = ?", status)
+	var rows []struct {
+		ID              int64  `gorm:"column:id"`
+		UserID          int64  `gorm:"column:user_id"`
+		Content         string `gorm:"column:content"`
+		Status          int8   `gorm:"column:status"`
+		Reports         string `gorm:"column:reports"`
+		MessageUsername string `gorm:"column:message_username"`
 	}
-	if err := query.Order("r.id DESC").Limit(limit).Scan(&items).Error; err != nil {
+	if err := dao.Db.Table("chat_messages AS m").
+		Select("m.id, m.user_id, m.content, m.status, m.reports, " +
+			"COALESCE(NULLIF(u.nickname, ''), '已注销用户') AS message_username").
+		Joins("LEFT JOIN `user` AS u ON u.id = m.user_id").
+		Where("m.reports IS NOT NULL AND m.reports <> '' AND m.reports <> '[]'").
+		Scan(&rows).Error; err != nil {
 		return nil, err
+	}
+	items := make([]api.ReportItem, 0)
+	for _, row := range rows {
+		msg := model.ChatMessage{Reports: row.Reports}
+		for _, entry := range msg.ReportList() {
+			if status >= 0 && entry.Status != status {
+				continue
+			}
+			items = append(items, api.ReportItem{
+				ID:              entry.ID,
+				MessageID:       row.ID,
+				ReporterID:      entry.ReporterID,
+				Reason:          entry.Reason,
+				Status:          entry.Status,
+				HandledBy:       entry.HandledBy,
+				HandledAt:       entry.HandledAt,
+				CreatedAt:       entry.CreatedAt,
+				MessageContent:  row.Content,
+				MessageUsername: row.MessageUsername,
+				MessageStatus:   row.Status,
+				MessageUserID:   row.UserID,
+			})
+		}
+	}
+	sort.Slice(items, func(i, j int) bool {
+		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
+			return items[i].ID > items[j].ID
+		}
+		return items[i].CreatedAt.After(items[j].CreatedAt)
+	})
+	if len(items) > limit {
+		items = items[:limit]
 	}
 	return items, nil
 }
@@ -518,35 +496,13 @@ func setStateUpdates(userID int64, updates map[string]any) error {
 
 func setStateUpdatesTx(db *gorm.DB, userID int64, updates map[string]any) error {
 	updates["updated_at"] = time.Now()
-	res := db.Model(&model.ChatUserState{}).Where("user_id = ?", userID).Updates(updates)
+	res := db.Model(&model.User{}).Where("id = ?", userID).UpdateColumns(updates)
 	if res.Error != nil {
 		return res.Error
 	}
-	if res.RowsAffected > 0 {
-		invalidateAuthState(userID)
-		return nil
+	if res.RowsAffected == 0 {
+		return ErrUserNotFound
 	}
-	state := model.ChatUserState{UserID: userID, UpdatedAt: time.Now()}
-	if v, ok := updates["muted_until"].(time.Time); ok {
-		state.MutedUntil = &v
-	}
-	if v, ok := updates["banned_until"].(time.Time); ok {
-		state.BannedUntil = &v
-	}
-	if v, ok := updates["token_version"].(int); ok {
-		state.TokenVersion = v
-	}
-	if err := db.Create(&state).Error; err != nil {
-		if isDuplicateErr(err) {
-			if err := db.Model(&model.ChatUserState{}).Where("user_id = ?", userID).Updates(updates).Error; err != nil {
-				return err
-			}
-			invalidateAuthState(userID)
-			return nil
-		}
-		return err
-	}
-	invalidateAuthState(userID)
 	return nil
 }
 
@@ -601,43 +557,9 @@ func BanUser(userID int64, hours int, permanent bool, reason string, adminID int
 		until = &t
 	}
 
-	updates := map[string]any{
-		"banned_forever": permanent,
-		"banned_at":      now,
-		"ban_reason":     reason,
-		"token_version":  gorm.Expr("token_version + 1"),
-		"updated_at":     now,
+	if err := authstate.Ban(userID, permanent, until, reason, now); err != nil {
+		return nil, err
 	}
-	if until != nil {
-		updates["banned_until"] = *until
-	} else {
-		updates["banned_until"] = nil
-	}
-	res := dao.Db.Model(&model.ChatUserState{}).Where("user_id = ?", userID).Updates(updates)
-	if res.Error != nil {
-		return nil, res.Error
-	}
-	if res.RowsAffected == 0 {
-		state := model.ChatUserState{
-			UserID:        userID,
-			BannedForever: permanent,
-			BannedUntil:   until,
-			BannedAt:      &now,
-			BanReason:     reason,
-			TokenVersion:  1,
-			UpdatedAt:     now,
-		}
-		if err := dao.Db.Create(&state).Error; err != nil {
-			if isDuplicateErr(err) {
-				if err := dao.Db.Model(&model.ChatUserState{}).Where("user_id = ?", userID).Updates(updates).Error; err != nil {
-					return nil, err
-				}
-			} else {
-				return nil, err
-			}
-		}
-	}
-	invalidateAuthState(userID)
 
 	detail := map[string]any{
 		"hours":     hours,
@@ -666,11 +588,10 @@ func ListBannedUsers(limit int) ([]api.BannedUserItem, error) {
 	}
 	items := make([]api.BannedUserItem, 0)
 	now := time.Now()
-	err := dao.Db.Table("chat_user_states AS s").
-		Select("s.user_id, COALESCE(NULLIF(u.nickname, ''), '已注销用户') AS username, s.banned_forever, s.banned_until, s.banned_at, s.ban_reason").
-		Joins("LEFT JOIN `user` AS u ON u.id = s.user_id").
-		Where("s.banned_forever = ? OR (s.banned_until IS NOT NULL AND s.banned_until > ?)", true, now).
-		Order("s.banned_at DESC, s.user_id DESC").
+	err := dao.Db.Model(&model.User{}).
+		Select("id AS user_id, COALESCE(NULLIF(nickname, ''), '已注销用户') AS username, banned_forever, banned_until, banned_at, ban_reason").
+		Where("banned_forever = ? OR (banned_until IS NOT NULL AND banned_until > ?)", true, now).
+		Order("banned_at DESC, id DESC").
 		Limit(limit).
 		Scan(&items).Error
 	if err != nil {
@@ -684,20 +605,13 @@ func UnbanUser(userID int64, adminID int64, ip string) error {
 	if _, err := loadTargetUser(userID); err != nil {
 		return err
 	}
-	res := dao.Db.Model(&model.ChatUserState{}).Where("user_id = ?", userID).Updates(map[string]any{
-		"banned_forever": false,
-		"banned_until":   nil,
-		"banned_at":      nil,
-		"ban_reason":     "",
-		"updated_at":     time.Now(),
-	})
-	if res.Error != nil {
-		return res.Error
+	removed, err := authstate.Unban(userID)
+	if err != nil {
+		return err
 	}
-	if res.RowsAffected == 0 {
+	if !removed {
 		return ErrUserNotBanned
 	}
-	invalidateAuthState(userID)
 	RecordAudit(adminID, "unban", "user", &userID, nil, ip)
 	return nil
 }
@@ -708,11 +622,10 @@ func ListMutedUsers(limit int) ([]api.MutedUserItem, error) {
 		limit = 100
 	}
 	items := make([]api.MutedUserItem, 0)
-	err := dao.Db.Table("chat_user_states AS s").
-		Select("s.user_id, COALESCE(NULLIF(u.nickname, ''), '已注销用户') AS username, s.muted_until").
-		Joins("LEFT JOIN `user` AS u ON u.id = s.user_id").
-		Where("s.muted_until IS NOT NULL AND s.muted_until > ?", time.Now()).
-		Order("s.muted_until ASC, s.user_id ASC").
+	err := dao.Db.Model(&model.User{}).
+		Select("id AS user_id, COALESCE(NULLIF(nickname, ''), '已注销用户') AS username, muted_until").
+		Where("muted_until IS NOT NULL AND muted_until > ?", time.Now()).
+		Order("muted_until ASC, id ASC").
 		Limit(limit).
 		Scan(&items).Error
 	if err != nil {
@@ -726,9 +639,9 @@ func UnmuteUser(userID int64, adminID int64, ip string) error {
 	if _, err := loadTargetUser(userID); err != nil {
 		return err
 	}
-	res := dao.Db.Model(&model.ChatUserState{}).
-		Where("user_id = ? AND muted_until IS NOT NULL AND muted_until > ?", userID, time.Now()).
-		Updates(map[string]any{
+	res := dao.Db.Model(&model.User{}).
+		Where("id = ? AND muted_until IS NOT NULL AND muted_until > ?", userID, time.Now()).
+		UpdateColumns(map[string]any{
 			"muted_until": nil,
 			"updated_at":  time.Now(),
 		})
@@ -745,26 +658,52 @@ func UnmuteUser(userID int64, adminID int64, ip string) error {
 
 const globalSettingID = 1
 
-// GetChatSetting 读取聊天室全局设置，不存在时返回默认关闭状态。
-func GetChatSetting() (*model.ChatSetting, error) {
-	var setting model.ChatSetting
-	err := dao.Db.Where("id = ?", globalSettingID).First(&setting).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return &model.ChatSetting{ID: globalSettingID}, nil
+// ChatSetting 是聊天室全局设置快照，持久化在 config 表的 chat.global_muted 配置项中。
+type ChatSetting struct {
+	ID          int
+	GlobalMuted bool
+	UpdatedBy   int64
+	UpdatedAt   time.Time
+}
+
+type chatSettingPayload struct {
+	GlobalMuted bool   `json:"global_muted"`
+	UpdatedBy   int64  `json:"updated_by"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
+func parseChatSetting(raw string) ChatSetting {
+	setting := ChatSetting{ID: globalSettingID}
+	if strings.TrimSpace(raw) == "" {
+		return setting
 	}
-	if err != nil {
-		return nil, err
+	var payload chatSettingPayload
+	if err := json.Unmarshal([]byte(raw), &payload); err != nil {
+		return setting
 	}
+	setting.GlobalMuted = payload.GlobalMuted
+	setting.UpdatedBy = payload.UpdatedBy
+	if payload.UpdatedAt != "" {
+		if t, err := time.Parse(time.RFC3339, payload.UpdatedAt); err == nil {
+			setting.UpdatedAt = t
+		}
+	}
+	return setting
+}
+
+// GetChatSetting 读取聊天室全局设置，配置缺失时返回默认关闭状态。
+func GetChatSetting() (*ChatSetting, error) {
+	raw, ok := dao.ConfigValue(KeyGlobalMuted)
+	if !ok {
+		return &ChatSetting{ID: globalSettingID}, nil
+	}
+	setting := parseChatSetting(raw)
 	return &setting, nil
 }
 
 // GetGlobalMuted 返回是否开启全员禁言。
 func GetGlobalMuted() (bool, error) {
-	var setting model.ChatSetting
-	err := dao.Db.Select("id, global_muted").Where("id = ?", globalSettingID).First(&setting).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return false, nil
-	}
+	setting, err := GetChatSetting()
 	if err != nil {
 		return false, err
 	}
@@ -772,64 +711,50 @@ func GetGlobalMuted() (bool, error) {
 }
 
 // SetGlobalMuted 开启/关闭全员禁言并写入审计日志。
-func SetGlobalMuted(enabled bool, adminID int64, ip string) (*model.ChatSetting, error) {
+func SetGlobalMuted(enabled bool, adminID int64, ip string) (*ChatSetting, error) {
 	now := time.Now()
-	updates := map[string]any{
-		"global_muted": enabled,
-		"updated_by":   adminID,
-		"updated_at":   now,
+	payload := chatSettingPayload{
+		GlobalMuted: enabled,
+		UpdatedBy:   adminID,
+		UpdatedAt:   now.Format(time.RFC3339),
 	}
-	res := dao.Db.Model(&model.ChatSetting{}).Where("id = ?", globalSettingID).Updates(updates)
-	if res.Error != nil {
-		return nil, res.Error
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return nil, err
 	}
-	if res.RowsAffected == 0 {
-		setting := model.ChatSetting{
-			ID:          globalSettingID,
-			GlobalMuted: enabled,
-			UpdatedBy:   adminID,
-			UpdatedAt:   now,
+	value := string(raw)
+
+	var cfg model.Config
+	err = dao.Db.Where("name = ?", KeyGlobalMuted).First(&cfg).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		if err := dao.Db.Create(&model.Config{
+			Name:      KeyGlobalMuted,
+			Value:     value,
+			GroupName: ConfigGroup,
+			Remarks:   "聊天室全员禁言设置（JSON，包含开关、操作人与时间）",
+		}).Error; err != nil {
+			return nil, err
 		}
-		if err := dao.Db.Create(&setting).Error; err != nil {
-			if isDuplicateErr(err) {
-				if err := dao.Db.Model(&model.ChatSetting{}).Where("id = ?", globalSettingID).Updates(updates).Error; err != nil {
-					return nil, err
-				}
-			} else {
-				return nil, err
-			}
+	} else if err != nil {
+		return nil, err
+	} else {
+		if err := dao.Db.Model(&model.Config{}).Where("id = ?", cfg.ID).Update("value", value).Error; err != nil {
+			return nil, err
 		}
 	}
+	dao.InvalidateConfigCache()
+
 	action := "global_mute_off"
 	if enabled {
 		action = "global_mute_on"
 	}
 	RecordAudit(adminID, action, "chat", nil, map[string]any{"global_muted": enabled}, ip)
-	return &model.ChatSetting{
+	return &ChatSetting{
 		ID:          globalSettingID,
 		GlobalMuted: enabled,
 		UpdatedBy:   adminID,
 		UpdatedAt:   now,
 	}, nil
-}
-
-// IncrementTokenVersion 递增令牌版本（登出时使用）。
-func IncrementTokenVersion(userID int64) error {
-	res := dao.Db.Model(&model.ChatUserState{}).Where("user_id = ?", userID).Updates(map[string]any{
-		"token_version": gorm.Expr("token_version + 1"),
-		"updated_at":    time.Now(),
-	})
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		state := model.ChatUserState{UserID: userID, TokenVersion: 1, UpdatedAt: time.Now()}
-		if err := dao.Db.Create(&state).Error; err != nil && !isDuplicateErr(err) {
-			return err
-		}
-	}
-	invalidateAuthState(userID)
-	return nil
 }
 
 // SoftDeleteMessage 软删除消息（status=0，保留证据）并记录审计与审核日志。
@@ -864,57 +789,52 @@ type ReportHandleResult struct {
 }
 
 // HandleReport 处理举报工单：delete 删除消息，mute 禁言被举报人，dismiss 驳回。
-// 消息/用户状态与工单状态在同一事务内更新，避免出现消息已删但工单仍待处理的不一致。
+// 消息、用户状态与举报记录在同一事务内更新，避免出现消息已删但工单仍待处理的不一致。
 func HandleReport(reportID, adminID int64, action string, minutes int, ip string) (*ReportHandleResult, error) {
-	var report model.ChatReport
-	if err := dao.Db.First(&report, reportID).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrReportNotFound
-		}
-		return nil, err
-	}
-	if report.Status != model.ChatReportStatusPending {
-		return nil, ErrReportHandled
+	messageID := reportID / 1000
+	if messageID <= 0 {
+		return nil, ErrReportNotFound
 	}
 
-	result := &ReportHandleResult{ReportID: report.ID, Action: action}
+	result := &ReportHandleResult{ReportID: reportID, Action: action}
 	now := time.Now()
-	nextStatus := model.ChatReportStatusHandled
 	var messageUserID int64
 	var mutedUntil time.Time
 
 	err := dao.Db.Transaction(func(tx *gorm.DB) error {
+		var msg model.ChatMessage
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id, user_id, status, reports").
+			First(&msg, messageID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrReportNotFound
+			}
+			return err
+		}
+		reports := msg.ReportList()
+		idx := -1
+		for i := range reports {
+			if reports[i].ID == reportID {
+				idx = i
+				break
+			}
+		}
+		if idx < 0 {
+			return ErrReportNotFound
+		}
+		if reports[idx].Status != model.ChatReportStatusPending {
+			return ErrReportHandled
+		}
+		messageUserID = msg.UserID
+
+		nextStatus := model.ChatReportStatusHandled
+		messageStatus := msg.Status
 		switch action {
 		case "delete":
-			var msg model.ChatMessage
-			if err := tx.Select("id, user_id").First(&msg, report.MessageID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrMessageNotFound
-				}
-				return err
-			}
-			if err := tx.Model(&model.ChatMessage{}).Where("id = ?", report.MessageID).
-				Update("status", model.ChatMessageStatusDeleted).Error; err != nil {
-				return err
-			}
-			messageUserID = msg.UserID
-			result.DeletedMessageID = report.MessageID
+			messageStatus = model.ChatMessageStatusDeleted
+			result.DeletedMessageID = messageID
 		case "mute":
-			var msg model.ChatMessage
-			if err := tx.Select("id, user_id").First(&msg, report.MessageID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrMessageNotFound
-				}
-				return err
-			}
-			var target model.User
-			if err := tx.Select("id, role").First(&target, msg.UserID).Error; err != nil {
-				if errors.Is(err, gorm.ErrRecordNotFound) {
-					return ErrUserNotFound
-				}
-				return err
-			}
-			if target.Role == 1 {
+			if rbac.IsAdminUser(msg.UserID) {
 				return ErrTargetAdmin
 			}
 			if minutes <= 0 {
@@ -936,20 +856,14 @@ func HandleReport(reportID, adminID int64, action string, minutes int, ip string
 			return fmt.Errorf("不支持的处置动作")
 		}
 
-		res := tx.Model(&model.ChatReport{}).
-			Where("id = ? AND status = ?", report.ID, model.ChatReportStatusPending).
-			Updates(map[string]any{
-				"status":     nextStatus,
-				"handled_by": adminID,
-				"handled_at": now,
-			})
-		if res.Error != nil {
-			return res.Error
+		reports[idx].Status = nextStatus
+		reports[idx].HandledBy = &adminID
+		reports[idx].HandledAt = &now
+		updates := map[string]any{
+			"reports": model.EncodeReports(reports),
+			"status":  messageStatus,
 		}
-		if res.RowsAffected == 0 {
-			return ErrReportHandled
-		}
-		return nil
+		return tx.Model(&model.ChatMessage{}).Where("id = ?", messageID).UpdateColumns(updates).Error
 	})
 	if err != nil {
 		return nil, err
@@ -958,97 +872,31 @@ func HandleReport(reportID, adminID int64, action string, minutes int, ip string
 	// 事务提交成功后再写审计与审核日志（日志失败不影响已完成的处置）。
 	switch action {
 	case "delete":
-		RecordAudit(adminID, "delete_msg", "message", &report.MessageID, map[string]any{
-			"message_id": report.MessageID,
-			"report_id":  report.ID,
+		RecordAudit(adminID, "delete_msg", "message", &messageID, map[string]any{
+			"message_id": messageID,
+			"report_id":  reportID,
 		}, ip)
-		RecordModeration(messageUserID, &report.MessageID, "report", "delete", "管理员删除违规消息")
+		RecordModeration(messageUserID, &messageID, "report", "delete", "管理员删除违规消息")
 	case "mute":
 		RecordAudit(adminID, "mute", "user", &result.MutedUserID, map[string]any{
 			"minutes":     result.MutedMinutes,
 			"source":      "report",
 			"muted_until": mutedUntil.Format(time.RFC3339),
 		}, ip)
-		RecordModeration(result.MutedUserID, &report.MessageID, "report", "mute", "举报核实：禁言处理")
+		RecordModeration(result.MutedUserID, &messageID, "report", "mute", "举报核实：禁言处理")
 	}
 
 	detail := map[string]any{
-		"report_id":  report.ID,
-		"message_id": report.MessageID,
+		"report_id":  reportID,
+		"message_id": messageID,
 		"action":     action,
 	}
 	if result.MutedUserID > 0 {
 		detail["muted_user_id"] = result.MutedUserID
 		detail["minutes"] = result.MutedMinutes
 	}
-	RecordAudit(adminID, "handle_report", "report", &report.ID, detail, ip)
+	RecordAudit(adminID, "handle_report", "report", &reportID, detail, ip)
 	return result, nil
-}
-
-// ListAdminUsers 分页查询全部用户账号及封禁/禁言状态。
-// status: -1 全部，0 正常，1 禁言中，2 封禁中。
-func ListAdminUsers(keyword string, status int8, page, pageSize int) ([]api.AdminUserItem, int64, error) {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize <= 0 {
-		pageSize = 10
-	}
-	if pageSize > 100 {
-		pageSize = 100
-	}
-	kw := strings.TrimSpace(keyword)
-	like := "%" + escapeLike(kw) + "%"
-	now := time.Now()
-
-	build := func() *gorm.DB {
-		query := dao.Db.Table("`user` AS u").
-			Joins("LEFT JOIN chat_user_states AS s ON s.user_id = u.id")
-		if kw != "" {
-			emailHash := helper.HashEmail(kw)
-			if idValue, err := strconv.ParseInt(kw, 10, 64); err == nil && idValue > 0 {
-				query = query.Where("(u.id = ? OR u.nickname LIKE ? OR u.email_hash = ?)", idValue, like, emailHash)
-			} else {
-				query = query.Where("(u.nickname LIKE ? OR u.email_hash = ?)", like, emailHash)
-			}
-		}
-		switch status {
-		case 0:
-			query = query.Where("(s.user_id IS NULL OR ((s.banned_forever = 0 OR s.banned_forever IS NULL) AND (s.banned_until IS NULL OR s.banned_until <= ?) AND (s.muted_until IS NULL OR s.muted_until <= ?)))", now, now)
-		case 1:
-			query = query.Where("s.muted_until IS NOT NULL AND s.muted_until > ?", now)
-		case 2:
-			query = query.Where("(s.banned_forever = 1 OR (s.banned_until IS NOT NULL AND s.banned_until > ?))", now)
-		}
-		return query
-	}
-
-	var total int64
-	if err := build().Count(&total).Error; err != nil {
-		return nil, 0, err
-	}
-	items := make([]api.AdminUserItem, 0)
-	err := build().
-		Select("u.id AS user_id, u.nickname AS username, u.email, u.role, u.created_at, " +
-			"COALESCE(s.banned_forever, 0) AS banned_forever, s.banned_until, s.banned_at, " +
-			"COALESCE(s.ban_reason, '') AS ban_reason, s.muted_until").
-		Order("u.id DESC").
-		Offset((page - 1) * pageSize).
-		Limit(pageSize).
-		Scan(&items).Error
-	if err != nil {
-		return nil, 0, err
-	}
-	for i := range items {
-		plainEmail, decErr := helper.DecryptEmail(items[i].Email)
-		if decErr != nil {
-			log.Printf("解密用户邮箱失败 user_id=%d: %v", items[i].UserID, decErr)
-			items[i].Email = ""
-			continue
-		}
-		items[i].Email = plainEmail
-	}
-	return items, total, nil
 }
 
 // ListUserComments 查询指定用户最近发表的评论（含待审/已发布/已驳回）。
@@ -1165,10 +1013,8 @@ func GetChatStats() (*ChatStats, error) {
 		{&stats.TodayMessages, &model.ChatMessage{}, "created_at >= ?", []any{startOfDay}},
 		{&stats.NormalMessages, &model.ChatMessage{}, "status = ?", []any{model.ChatMessageStatusNormal}},
 		{&stats.DeletedMessages, &model.ChatMessage{}, "status = ?", []any{model.ChatMessageStatusDeleted}},
-		{&stats.TotalReports, &model.ChatReport{}, "", nil},
-		{&stats.PendingReports, &model.ChatReport{}, "status = ?", []any{model.ChatReportStatusPending}},
-		{&stats.MutedUsers, &model.ChatUserState{}, "muted_until IS NOT NULL AND muted_until > ?", []any{now}},
-		{&stats.BannedUsers, &model.ChatUserState{}, "banned_forever = ? OR (banned_until IS NOT NULL AND banned_until > ?)", []any{true, now}},
+		{&stats.MutedUsers, &model.User{}, "muted_until IS NOT NULL AND muted_until > ?", []any{now}},
+		{&stats.BannedUsers, &model.User{}, "banned_forever = ? OR (banned_until IS NOT NULL AND banned_until > ?)", []any{true, now}},
 	}
 	for _, query := range queries {
 		db := dao.Db.Model(query.model)
@@ -1177,6 +1023,23 @@ func GetChatStats() (*ChatStats, error) {
 		}
 		if err := db.Count(query.dest).Error; err != nil {
 			return nil, err
+		}
+	}
+
+	// 举报统计：举报记录内嵌在消息 JSON 中，读出后逐条计数。
+	var messages []model.ChatMessage
+	if err := dao.Db.Model(&model.ChatMessage{}).
+		Select("reports").
+		Where("reports IS NOT NULL AND reports <> '' AND reports <> '[]'").
+		Find(&messages).Error; err != nil {
+		return nil, err
+	}
+	for _, msg := range messages {
+		for _, entry := range msg.ReportList() {
+			stats.TotalReports++
+			if entry.Status == model.ChatReportStatusPending {
+				stats.PendingReports++
+			}
 		}
 	}
 	return stats, nil

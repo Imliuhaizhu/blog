@@ -47,9 +47,12 @@ async function onSubmit() {
         id: data.id,
         nickname: data.nickname,
         role: data.role,
+        is_admin: Boolean(data.is_admin),
+        permissions: Array.isArray(data.permissions) ? data.permissions : [],
+        has_admin_access: Boolean(data.has_admin_access),
       })
     );
-    if (data.role === 1) {
+    if (data.has_admin_access || data.role === 1) {
       // 管理员登录后携带一次性票据进入后台，由后台路由守卫自动兑换登录态。
       try {
         const { ticket } = await createAdminHandoffTicket();

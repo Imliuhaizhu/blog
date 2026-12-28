@@ -2,6 +2,8 @@
 import { onMounted, ref, watchEffect } from "vue";
 import { RouterLink } from "vue-router";
 import { fetchRankings } from "../../api/article";
+import PixelEmpty from "../../components/PixelEmpty.vue";
+import PixelSkeleton from "../../components/PixelSkeleton.vue";
 import { pageTitle } from "../../utils/siteConfig";
 
 const list = ref([]);
@@ -54,8 +56,13 @@ onMounted(() => {
       <button class="btn" type="button" @click="loadRankings">重新加载</button>
     </div>
 
-    <p v-else-if="loading" class="empty">加载中…</p>
-    <p v-else-if="list.length === 0" class="empty">暂无排行数据</p>
+    <PixelSkeleton v-else-if="loading" variant="row" :count="5" />
+    <PixelEmpty
+      v-else-if="list.length === 0"
+      icon="ranking"
+      title="暂无排行数据"
+      desc="等第一篇文章被阅读之后，这里就会热闹起来。"
+    />
 
     <ol v-else class="ranking-list">
       <li

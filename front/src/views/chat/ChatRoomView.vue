@@ -15,6 +15,7 @@ import {
   validateMessageContent,
 } from "../../api/chat";
 import { fetchMyProfile } from "../../api/article";
+import IdentityBadge from "../../components/IdentityBadge.vue";
 import PixelIcon from "../../components/PixelIcon.vue";
 import PixelMascot from "../../components/PixelMascot.vue";
 import { pageTitle, siteConfig } from "../../utils/siteConfig";
@@ -28,7 +29,6 @@ const SEND_TIMEOUT = 10000;
 const MESSAGE_LIMIT_CHARS = 65536;
 const REPLY_PREVIEW_MAX = 120;
 const BLOCK_STORAGE_KEY = "chat_blocked_users";
-const SHIELD_STORAGE_KEY = "chat_shield";
 
 const maxContentRunes = computed(() => siteConfig.chat_max_message_length);
 const recallWindowMs = computed(() => siteConfig.chat_recall_window_minutes * 60 * 1000);
@@ -66,6 +66,7 @@ const myName = computed(() => {
   return truncateRunes(name, 32) || "我";
 });
 const myAvatar = ref("");
+const myIdentity = ref("");
 
 // connecting | connected | reconnecting | blocked
 const status = ref("connecting");
@@ -89,7 +90,6 @@ const historyNotice = ref("");
 const loadingMore = ref(false);
 const noMoreHistory = ref(false);
 
-const shieldOn = ref(localStorage.getItem(SHIELD_STORAGE_KEY) === "1");
 const blockedKeys = ref(readBlockedKeys());
 
 const mutedUntil = ref(0);
@@ -180,12 +180,11 @@ const blockedNamesText = computed(() => {
 });
 
 const visibleMessages = computed(() => {
-  if (!shieldOn.value && blockedKeys.value.length === 0) {
+  if (blockedKeys.value.length === 0) {
     return messages.value;
   }
   return messages.value.filter((msg) => {
     if (msg.kind === "system" || msg.isSelf) return true;
-    if (shieldOn.value) return false;
     return !blockedKeys.value.includes(blockKeyOf(msg));
   });
 });
@@ -362,15 +361,6 @@ function clearBlocked() {
   }
 }
 
-function toggleShield() {
-  shieldOn.value = !shieldOn.value;
-  try {
-    localStorage.setItem(SHIELD_STORAGE_KEY, shieldOn.value ? "1" : "0");
-  } catch {
-    // 忽略本地存储异常
-  }
-}
-
 function trimMessages() {
   if (messages.value.length > MAX_MESSAGES) {
     messages.value.splice(0, messages.value.length - MAX_MESSAGES);
@@ -454,6 +444,7 @@ function confirmOwnMessage(msg, patch) {
   if (patch.createdAt) msg.createdAt = patch.createdAt;
   if (patch.ipRegion) msg.ipRegion = patch.ipRegion;
   if (patch.avatar) msg.avatar = patch.avatar;
+  if (patch.identity) msg.identity = patch.identity;
   if (patch.replyToId) {
     msg.replyToId = patch.replyToId;
     msg.replyToUsername = patch.replyToUsername;
@@ -504,6 +495,7 @@ function sendMessage() {
     id: null,
     userId: myId.value,
     username: myName.value,
+    identity: myIdentity.value,
     avatar: myAvatar.value,
     content: checked.content,
     replyToId: quote ? quote.id : 0,
@@ -605,6 +597,7 @@ function handleLegacyText(data) {
     id: null,
     userId: 0,
     username: "访客",
+    identity: "",
     avatar: "",
     content,
     createdAt: new Date().toISOString(),
@@ -625,6 +618,7 @@ function handleChatEvent(raw) {
   const serverId = toPositiveInt(raw.id);
   const userId = toPositiveInt(raw.user_id) || 0;
   const username = sanitizeText(raw.username, 32, "访客");
+  const identity = sanitizeText(raw.identity, 20, "");
   const avatar = sanitizeAvatar(raw.avatar);
   const createdAt = normalizeTime(raw.created_at);
   const ipRegion = sanitizeText(raw.ip_region, 32, "");
@@ -643,6 +637,7 @@ function handleChatEvent(raw) {
         createdAt,
         ipRegion,
         avatar,
+        identity,
         ...replyInfo,
       });
       return;
@@ -667,6 +662,7 @@ function handleChatEvent(raw) {
         createdAt,
         ipRegion,
         avatar,
+        identity,
         ...replyInfo,
       });
       return;
@@ -679,6 +675,7 @@ function handleChatEvent(raw) {
     id: serverId,
     userId,
     username,
+    identity,
     avatar,
     content,
     ...replyInfo,
@@ -711,6 +708,7 @@ function mergeHistoryMessages(rawList) {
       id: serverId,
       userId,
       username: sanitizeText(raw.username, 32, "访客"),
+      identity: sanitizeText(raw.identity, 20, ""),
       avatar: sanitizeAvatar(raw.avatar),
       content: checked.content,
       ...replyInfo,
@@ -750,6 +748,7 @@ function handleSyncEvent(rawList) {
       id: serverId,
       userId,
       username: sanitizeText(raw.username, 32, "访客"),
+      identity: sanitizeText(raw.identity, 20, ""),
       avatar: sanitizeAvatar(raw.avatar),
       content: checked.content,
       ...replyInfo,
@@ -1167,6 +1166,7 @@ onMounted(() => {
   fetchMyProfile()
     .then((data) => {
       myAvatar.value = sanitizeAvatar(data?.avatar);
+      myIdentity.value = sanitizeText(data?.identity, 20, "");
     })
     .catch(() => {
       // 获取头像失败时保持首字母占位
@@ -1267,14 +1267,8 @@ onBeforeUnmount(() => {
       <div v-if="globalMuteBlocked" class="chat-banner is-warn">
         <span>管理员已开启全员禁言，当前暂时无法发言（不会封禁账号，关闭后即可恢复发言）。</span>
       </div>
-      <div v-if="shieldOn" class="chat-banner is-info">
-        <span>一键防护已开启：已隐藏其他用户的消息。</span>
-        <button class="banner-btn" type="button" @click="toggleShield">
-          关闭防护
-        </button>
-      </div>
       <div
-        v-if="blockedKeys.length > 0 && !shieldOn"
+        v-if="blockedKeys.length > 0"
         class="chat-banner is-info"
       >
         <span>已屏蔽 {{ blockedKeys.length }} 个用户：{{ blockedNamesText }}</span>
@@ -1336,6 +1330,7 @@ onBeforeUnmount(() => {
               <div class="msg-main">
                 <div class="msg-meta">
                   <span class="msg-name">{{ msg.username }}</span>
+                  <IdentityBadge :identity="msg.identity" />
                   <span v-if="msg.isSelf" class="msg-tag">我</span>
                   <span v-if="msg.ipRegion" class="msg-region">
                     {{ msg.ipRegion }}
@@ -1485,44 +1480,22 @@ onBeforeUnmount(() => {
       </form>
 
       <p class="chat-note">
-        请遵守法律法规与社区公约，禁止发布违法不良信息。遇到骚扰可使用「屏蔽」或「一键防护」，违规内容可点击「举报」或通过
+        请遵守法律法规与社区公约，禁止发布违法不良信息。遇到骚扰可使用「屏蔽」，违规内容可点击「举报」或通过
         <RouterLink to="/legal/community-convention" target="_blank">
           公开举报入口
         </RouterLink>
-        反馈；未成年人请查看
-        <RouterLink to="/legal/minor-protection" target="_blank">
-          未成年人保护提示
-        </RouterLink>
-        。
+        反馈。
       </p>
     </section>
 
     <aside class="chat-aside">
       <section class="chat-card">
-        <h3 class="section-title">安全防护</h3>
-        <button
-          class="btn shield-btn"
-          :class="{ 'is-active': shieldOn }"
-          type="button"
-          @click="toggleShield"
-        >
-          {{ shieldOn ? "关闭一键防护" : "开启一键防护" }}
-        </button>
-        <p class="aside-tip">
-          开启后仅显示自己的消息与系统通知。当前屏蔽名单与防护开关仅保存在本浏览器，属于演示实现，未在服务端落库。
-        </p>
-      </section>
-
-      <section class="chat-card">
-        <h3 class="section-title">举报与求助</h3>
+        <h3 class="section-title">温馨提示</h3>
         <ul class="aside-list">
-          <li>在线举报：点击他人消息下方「举报」</li>
-          <li>公开举报邮箱：report@example.com（占位）</li>
-          <li>处理时限：【X】个工作日内受理并反馈</li>
+          <li>请文明发言，勿发布违法违规、侮辱诽谤、广告引流等不良信息</li>
+          <li>遇到骚扰或不当内容，可点击他人消息下方「举报」，也可使用「屏蔽」减少干扰</li>
+          <li>请勿在聊天中透露个人隐私、账号密码等敏感信息</li>
         </ul>
-        <p class="aside-tip">
-          公开举报渠道与受理时限为模板占位，正式上线前需替换为真实信息。
-        </p>
       </section>
 
       <section class="chat-card">
@@ -1541,11 +1514,6 @@ onBeforeUnmount(() => {
           <li>
             <RouterLink to="/legal/privacy-policy" target="_blank">
               隐私政策
-            </RouterLink>
-          </li>
-          <li>
-            <RouterLink to="/legal/minor-protection" target="_blank">
-              未成年人保护提示
             </RouterLink>
           </li>
         </ul>
@@ -1601,11 +1569,11 @@ onBeforeUnmount(() => {
 
 <style scoped>
 .chat-main {
-  max-width: 1180px;
+  max-width: 1240px;
   padding-top: 24px;
   padding-bottom: 48px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 280px;
+  grid-template-columns: minmax(0, 1fr) 240px;
   gap: 20px;
   align-items: start;
 }
@@ -2204,17 +2172,6 @@ onBeforeUnmount(() => {
   box-shadow: var(--shadow-sm);
 }
 
-.shield-btn {
-  width: 100%;
-  border-radius: 10px;
-}
-
-.shield-btn.is-active {
-  border-color: var(--accent);
-  background: var(--accent-soft);
-  color: var(--accent-strong);
-}
-
 .aside-tip {
   margin: 10px 0 0;
   color: var(--text-tertiary);
@@ -2718,16 +2675,6 @@ onBeforeUnmount(() => {
   border-radius: 8px;
   background: var(--card-bg);
   box-shadow: 4px 4px 0 var(--pixel-ink);
-}
-
-.shield-btn {
-  border-radius: 6px;
-}
-
-.shield-btn.is-active {
-  border-color: var(--pixel-line);
-  background: var(--accent);
-  color: #fff;
 }
 
 .aside-tip {

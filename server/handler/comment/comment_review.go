@@ -131,9 +131,10 @@ func (w *commentReviewWorker) process(ctx context.Context, commentID int64) {
 	}
 
 	// 全局 AI 审阅额度（近 24 小时调用次数上限）：超限后不再调用模型，直接转人工审核。
+	// 只统计真正调用过模型的评论（成功或带失败原因），规则预检不占额度。
 	var recentCalls int64
-	if err := dao.Db.Model(&model.AIReviewLog{}).
-		Where("created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)").
+	if err := dao.Db.Model(&model.Comment{}).
+		Where("ai_reviewed_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR) AND (ai_success = ? OR ai_error <> '')", true).
 		Count(&recentCalls).Error; err == nil && recentCalls >= int64(settings.DailyMaxReviews) {
 		updates := map[string]any{
 			"ai_status":      model.CommentAIStatusFailed,
@@ -204,17 +205,16 @@ func (w *commentReviewWorker) process(ctx context.Context, commentID int64) {
 }
 
 func recordReviewLog(commentID int64, modelName string, success bool, latency time.Duration, promptTokens, completionTokens int32, errMsg string) {
-	entry := model.AIReviewLog{
-		CommentID:        commentID,
-		Model:            modelName,
-		Success:          success,
-		LatencyMs:        int32(latency.Milliseconds()),
-		PromptTokens:     promptTokens,
-		CompletionTokens: completionTokens,
-		Error:            truncateRunes(errMsg, 500),
+	updates := map[string]any{
+		"ai_model":             modelName,
+		"ai_success":           success,
+		"ai_latency_ms":        int32(latency.Milliseconds()),
+		"ai_prompt_tokens":     promptTokens,
+		"ai_completion_tokens": completionTokens,
+		"ai_error":             truncateRunes(errMsg, 500),
 	}
-	if err := dao.Db.Create(&entry).Error; err != nil {
-		log.Printf("写入 AI 审阅日志失败 comment_id=%d: %v", commentID, err)
+	if err := dao.Db.Model(&model.Comment{}).Where("id = ?", commentID).Updates(updates).Error; err != nil {
+		log.Printf("写入评论 AI 审阅记录失败 comment_id=%d: %v", commentID, err)
 	}
 }
 

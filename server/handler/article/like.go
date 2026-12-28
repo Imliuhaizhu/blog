@@ -11,6 +11,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ToggleLike 切换当前登录用户对某篇文章的点赞状态：未点赞则点赞，已点赞则取消。
@@ -32,10 +33,37 @@ func (frontHandler) ToggleLike(c *gin.Context) {
 	}
 
 	id := req.ArticleID
-	var article model.Article
-	if err := dao.Db.Select("id, like_count").
-		Where("status = ?", model.ArticleStatusPublished).
-		First(&article, id).Error; err != nil {
+	liked := false
+	likeCount := int32(0)
+
+	// 在事务中锁定文章行后读改写 liked_user_ids JSON，避免并发点赞互相覆盖。
+	err = dao.Db.Transaction(func(tx *gorm.DB) error {
+		var article model.Article
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id, liked_user_ids").
+			Where("id = ? AND status = ?", id, model.ArticleStatusPublished).
+			First(&article).Error; err != nil {
+			return err
+		}
+		userIDs := article.LikedUserIDList()
+		next := make([]int64, 0, len(userIDs)+1)
+		for _, uid := range userIDs {
+			if uid == info.UID {
+				liked = false
+				continue
+			}
+			next = append(next, uid)
+		}
+		if !model.ContainsInt64(userIDs, info.UID) {
+			liked = true
+			next = append(next, info.UID)
+		}
+		likeCount = int32(len(next))
+		return tx.Model(&model.Article{}).
+			Where("id = ?", id).
+			UpdateColumn("liked_user_ids", model.EncodeInt64JSON(next)).Error
+	})
+	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			helper.Error(c, 1, "文章不存在")
 			return
@@ -44,47 +72,9 @@ func (frontHandler) ToggleLike(c *gin.Context) {
 		return
 	}
 
-	liked := false
-	err = dao.Db.Transaction(func(tx *gorm.DB) error {
-		// 先尝试删除点赞记录：删掉了说明之前已点赞，本次是取消点赞。
-		result := tx.Where("article_id = ? AND user_id = ?", id, info.UID).
-			Delete(&model.ArticleLike{})
-		if result.Error != nil {
-			return result.Error
-		}
-		if result.RowsAffected > 0 {
-			liked = false
-			return tx.Model(&model.Article{}).
-				Where("id = ? AND like_count > 0", id).
-				UpdateColumn("like_count", gorm.Expr("like_count - 1")).Error
-		}
-
-		// 没有旧记录则新增点赞；联合主键 (article_id, user_id) 防止重复点赞。
-		if err := tx.Create(&model.ArticleLike{
-			ArticleID: id,
-			UserID:    info.UID,
-		}).Error; err != nil {
-			return err
-		}
-		liked = true
-		return tx.Model(&model.Article{}).
-			Where("id = ?", id).
-			UpdateColumn("like_count", gorm.Expr("like_count + 1")).Error
-	})
-	if err != nil {
-		helper.Error(c, 1, "操作失败，请稍后重试")
-		return
-	}
-
-	var latest model.Article
-	if err := dao.Db.Select("like_count").First(&latest, id).Error; err != nil {
-		helper.Error(c, 1, "操作失败，请稍后重试")
-		return
-	}
-
 	msg := "点赞成功"
 	if !liked {
 		msg = "已取消点赞"
 	}
-	helper.Success(c, api.ToggleLikeResp{Liked: liked, LikeCount: latest.LikeCount}, msg)
+	helper.Success(c, api.ToggleLikeResp{Liked: liked, LikeCount: likeCount}, msg)
 }

@@ -8,11 +8,9 @@ import (
 	"time"
 )
 
-// 配置表 ai_review 分组中文章 AI 写作助手相关键名。
+// 配置表 article 分组中文章 AI 写作助手相关键名。
 const (
 	aiConfigGroup             = "article"
-	keyArticleCompletePrompt  = "ai.article_complete_prompt"
-	keyArticlePolishPrompt    = "ai.article_polish_prompt"
 	keyArticleMaxTokens       = "ai.article_max_tokens"
 	keyArticleTemperature     = "ai.article_temperature"
 	keyArticlePolishTemp      = "ai.article_polish_temperature"
@@ -78,8 +76,6 @@ const DefaultArticlePolishPrompt = `你是一名资深中文技术博客编辑�
 // ArticleAISettings 是文章 AI 补全与润色使用的配置。
 type ArticleAISettings struct {
 	DeepSeek                 helper.DeepSeekConfig
-	ArticleCompletePrompt    string
-	ArticlePolishPrompt      string
 	ArticleMaxTokens         int
 	ArticleTemperature       float64
 	ArticlePolishTemperature float64
@@ -113,22 +109,16 @@ func LoadArticleAISettings() ArticleAISettings {
 	cfg.Timeout = time.Duration(timeoutSeconds) * time.Second
 	s := ArticleAISettings{
 		DeepSeek:                 cfg,
-		ArticleCompletePrompt:    DefaultArticleCompletePrompt,
-		ArticlePolishPrompt:      DefaultArticlePolishPrompt,
 		ArticleMaxTokens:         dao.ConfigInt(keyArticleMaxTokens, defaultArticleMaxTokens, 1, 100000),
 		ArticleTemperature:       dao.ConfigFloat(keyArticleTemperature, defaultArticleTemperature, 0, 2),
 		ArticlePolishTemperature: dao.ConfigFloat(keyArticlePolishTemp, defaultArticlePolishTemp, 0, 2),
 	}
-	s.ArticleCompletePrompt = dao.ConfigRaw(keyArticleCompletePrompt, s.ArticleCompletePrompt)
-	s.ArticlePolishPrompt = dao.ConfigRaw(keyArticlePolishPrompt, s.ArticlePolishPrompt)
 	return s
 }
 
 // EnsureAIDefaults 确保 config 表存在文章 AI 写作默认配置。
 func EnsureAIDefaults() error {
 	return dao.EnsureConfigDefaults([]model.Config{
-		{Name: keyArticleCompletePrompt, Value: DefaultArticleCompletePrompt, GroupName: aiConfigGroup},
-		{Name: keyArticlePolishPrompt, Value: DefaultArticlePolishPrompt, GroupName: aiConfigGroup},
 		{Name: keyArticleMaxTokens, Value: strconv.Itoa(defaultArticleMaxTokens), GroupName: aiConfigGroup},
 		{Name: keyArticleTemperature, Value: strconv.FormatFloat(defaultArticleTemperature, 'f', -1, 64), GroupName: aiConfigGroup},
 		{Name: keyArticlePolishTemp, Value: strconv.FormatFloat(defaultArticlePolishTemp, 'f', -1, 64), GroupName: aiConfigGroup},

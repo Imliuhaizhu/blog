@@ -20,17 +20,26 @@ const (
 	maxConfigGroupLength   = 64
 	maxConfigValueBytes    = 65535
 	maxConfigRemarksLength = 500
+	defaultConfigPageSize  = 10
+	maxConfigPageSize      = 10
 )
 
-// List 查询配置列表，支持按配置名模糊搜索、按所属分组精确筛选。
+// List 分页查询配置列表，支持按配置名模糊搜索、按所属分组精确筛选。
 // 同时返回全部分组名，供前端分组筛选下拉框使用。
-// 请求示例：GET /admin/config/list?keyword=title&group_name=site
+// 请求示例：GET /admin/config/list?page=1&page_size=10&keyword=title&group_name=site
 func (adminHandler) List(c *gin.Context) {
 	var req api.AdminConfigListReq
 	if err := c.ShouldBindQuery(&req); err != nil {
 		helper.Error(c, 1, "查询参数格式不正确")
 		return
 	}
+	if req.Page <= 0 {
+		req.Page = 1
+	}
+	if req.PageSize <= 0 || req.PageSize > maxConfigPageSize {
+		req.PageSize = defaultConfigPageSize
+	}
+
 	list := make([]model.Config, 0)
 	query := dao.Db.Model(&model.Config{})
 	if keyword := strings.TrimSpace(req.Keyword); keyword != "" {
@@ -39,7 +48,13 @@ func (adminHandler) List(c *gin.Context) {
 	if groupName := strings.TrimSpace(req.GroupName); groupName != "" {
 		query = query.Where("group_name = ?", groupName)
 	}
-	if err := query.Order("group_name ASC, id ASC").Find(&list).Error; err != nil {
+	var total int64
+	if err := query.Count(&total).Error; err != nil {
+		helper.Error(c, 1, "获取配置列表失败")
+		return
+	}
+	offset := (req.Page - 1) * req.PageSize
+	if err := query.Order("group_name ASC, id ASC").Limit(req.PageSize).Offset(offset).Find(&list).Error; err != nil {
 		helper.Error(c, 1, "获取配置列表失败")
 		return
 	}
@@ -56,7 +71,25 @@ func (adminHandler) List(c *gin.Context) {
 	for _, item := range list {
 		items = append(items, api.ConfigItem{ID: item.ID, Name: item.Name, Value: item.Value, GroupName: item.GroupName, Remarks: item.Remarks})
 	}
-	helper.Success(c, api.ConfigListResp{List: items, Groups: groups}, "获取配置列表成功")
+	helper.Success(c, api.ConfigListResp{List: items, Total: int(total), Groups: groups}, "获取配置列表成功")
+}
+
+// Stats 统计配置总数与分组数。
+// 请求示例：GET /admin/config/stats
+func (adminHandler) Stats(c *gin.Context) {
+	var total int64
+	if err := dao.Db.Model(&model.Config{}).Count(&total).Error; err != nil {
+		helper.Error(c, 1, "获取配置统计失败")
+		return
+	}
+	groups := make([]string, 0)
+	if err := dao.Db.Model(&model.Config{}).
+		Distinct("group_name").
+		Pluck("group_name", &groups).Error; err != nil {
+		helper.Error(c, 1, "获取配置统计失败")
+		return
+	}
+	helper.Success(c, api.ConfigStatsResp{Total: int(total), Groups: len(groups)}, "获取配置统计成功")
 }
 
 // Create 新增一条配置。

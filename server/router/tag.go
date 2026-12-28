@@ -2,6 +2,7 @@ package router
 
 import (
 	"blog/handler/tag"
+	"blog/middleware"
 
 	"github.com/gin-gonic/gin"
 )
@@ -12,8 +13,8 @@ func registerTag(r *gin.Engine, admin *gin.RouterGroup) {
 	r.GET("/get_tag_list", tag.Front.GetTagList)
 
 	// 后台标签管理。
-	admin.GET("/tag/list", tag.Admin.List)
-	admin.POST("/tag", tag.Admin.Create)
-	admin.PUT("/tag/:id", tag.Admin.Update)
-	admin.DELETE("/tag/:id", tag.Admin.Delete)
+	admin.GET("/tag/list", middleware.RequirePermission("tag:list"), tag.Admin.List)
+	admin.POST("/tag", middleware.RequirePermission("tag:create"), tag.Admin.Create)
+	admin.PUT("/tag/:id", middleware.RequirePermission("tag:update"), tag.Admin.Update)
+	admin.DELETE("/tag/:id", middleware.RequirePermission("tag:delete"), tag.Admin.Delete)
 }
