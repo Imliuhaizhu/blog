@@ -500,7 +500,7 @@ func (adminHandler) Update(c *gin.Context) {
 	err = dao.Db.Transaction(func(tx *gorm.DB) error {
 		// 先确认文章存在，再更新。
 		// 为什么不靠 Updates 的 RowsAffected 判断？
-		// 因为 MySQL 在“新值和旧值完全相同”时 RowsAffected 也是 0，
+		// 因为不同数据库驱动对“新值和旧值完全相同”时的 RowsAffected 处理不一致，
 		// 它无法区分“记录不存在”和“值没变化”，会误报“文章不存在”。
 		var article model.Article
 		if err := tx.Select("id, content").First(&article, id).Error; err != nil {

@@ -12,7 +12,7 @@ export function fetchArticles(page, pageSize, categoryId = 0, tagId = 0, keyword
   if (keyword) {
     params.set("keyword", keyword);
   }
-  return request(`/?${params.toString()}`);
+  return request(`/article/list?${params.toString()}`);
 }
 
 export function fetchTags() {

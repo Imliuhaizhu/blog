@@ -253,13 +253,22 @@ func (handler) DeletePermission(c *gin.Context) {
 	}
 
 	// 3. 事务内从包含该权限的角色 permission_ids JSON 中移除它，再软删除权限节点
-	var grantedRoles int64
-	var roles []model.Role
-	_ = dao.Db.Model(&model.Role{}).
-		Select("id, permission_ids").
-		Where("JSON_CONTAINS(permission_ids, ?)", model.JSONContainsArg(existing.ID)).
-		Find(&roles).Error
-	grantedRoles = int64(len(roles))
+	var allRoles []model.Role
+	if err := dao.Db.Model(&model.Role{}).Select("id, permission_ids").Find(&allRoles).Error; err != nil {
+		log.Printf("读取角色权限失败: %v", err)
+		helper.Error(c, 1, "删除权限节点失败，请稍后重试")
+		return
+	}
+	roles := make([]model.Role, 0)
+	for _, role := range allRoles {
+		for _, pid := range role.PermissionIDList() {
+			if pid == existing.ID {
+				roles = append(roles, role)
+				break
+			}
+		}
+	}
+	grantedRoles := int64(len(roles))
 	err = dao.Db.Transaction(func(tx *gorm.DB) error {
 		for _, role := range roles {
 			ids := role.PermissionIDList()

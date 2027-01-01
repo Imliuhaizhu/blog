@@ -12,8 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
-// Index 处理首页文章列表：支持分页，并可按分类筛选。
-// 请求示例：GET /?page=1&pageSize=10&categoryId=4
+// Index 处理首页文章列表：支持分页，并可按分类、标签、关键字筛选。
+// 请求示例：GET /article/list?page=1&pageSize=10&categoryId=4（前端经 /api/article/list 访问）
 func (frontHandler) Index(c *gin.Context) {
 	req := api.IndexReq{}
 	// ShouldBindQuery 会把 URL 上的查询参数按 form tag 绑定到 req。

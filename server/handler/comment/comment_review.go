@@ -145,7 +145,7 @@ func (w *commentReviewWorker) process(ctx context.Context, commentID int64) {
 	// 超限后不再调用模型，直接转人工审核。
 	var recentCalls int64
 	if err := dao.Db.Model(&model.CommentReviewLog{}).
-		Where("created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR) AND source = ?", model.CommentReviewSourceAI).
+		Where("created_at >= ? AND source = ?", time.Now().Add(-24*time.Hour), model.CommentReviewSourceAI).
 		Count(&recentCalls).Error; err == nil && recentCalls >= int64(settings.DailyMaxReviews) {
 		reason := fmt.Sprintf("已达每日 AI 审阅额度（%d 次/24小时），请人工审核", settings.DailyMaxReviews)
 		now := time.Now()

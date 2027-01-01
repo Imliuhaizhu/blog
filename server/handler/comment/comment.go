@@ -243,10 +243,10 @@ func (frontHandler) CreateComment(c *gin.Context) {
 			return err
 		}
 		var recentCount int64
-		// created_at 由数据库 CURRENT_TIMESTAMP 生成，这里统一用数据库时间比较。
-		cooldownSQL := fmt.Sprintf("created_at >= DATE_SUB(NOW(), INTERVAL %d SECOND)", settings.UserCooldownSecond)
+		now := time.Now()
+		cooldownCutoff := now.Add(-time.Duration(settings.UserCooldownSecond) * time.Second)
 		if err := tx.Model(&model.Comment{}).
-			Where("user_id = ? AND "+cooldownSQL, info.UID).
+			Where("user_id = ? AND created_at >= ?", info.UID, cooldownCutoff).
 			Count(&recentCount).Error; err != nil {
 			return err
 		}
@@ -255,7 +255,7 @@ func (frontHandler) CreateComment(c *gin.Context) {
 		}
 		var dailyCount int64
 		if err := tx.Model(&model.Comment{}).
-			Where("user_id = ? AND created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR)", info.UID).
+			Where("user_id = ? AND created_at >= ?", info.UID, now.Add(-24*time.Hour)).
 			Count(&dailyCount).Error; err != nil {
 			return err
 		}

@@ -43,29 +43,15 @@ func loadEnv() error {
 	return godotenv.Load(".env")
 }
 
-// GetDbConfig 从环境变量读取数据库连接配置。
-func GetDbConfig() DbConfig {
-	return DbConfig{
-		Host:     os.Getenv("DB_HOST"),
-		Port:     os.Getenv("DB_PORT"),
-		User:     os.Getenv("DB_USER"),
-		Password: os.Getenv("DB_PASSWORD"),
-		Database: os.Getenv("DB_DATABASE"),
-	}
-}
+// DefaultDBPath 是未配置 DB_PATH 时 SQLite 数据库文件的默认位置（相对于当前工作目录）。
+const DefaultDBPath = "./data/blog.db"
 
-// DbConfig 是数据库连接配置，字段与 .env 中的键一一对应。
-type DbConfig struct {
-	// Host 数据库主机地址，例如 127.0.0.1
-	Host string `env:"DB_HOST"`
-	// Port 数据库端口，例如 3306
-	Port string `env:"DB_PORT"`
-	// User 数据库用户名，例如 root
-	User string `env:"DB_USER"`
-	// Password 数据库密码
-	Password string `env:"DB_PASSWORD"`
-	// Database 要连接的数据库名，例如 blog_db
-	Database string `env:"DB_DATABASE"`
+// GetDBPath 返回 SQLite 数据库文件路径，未配置时使用 DefaultDBPath。
+func GetDBPath() string {
+	if path := strings.TrimSpace(os.Getenv("DB_PATH")); path != "" {
+		return path
+	}
+	return DefaultDBPath
 }
 
 // GetServerConfig 从环境变量读取 HTTP 服务的监听配置。

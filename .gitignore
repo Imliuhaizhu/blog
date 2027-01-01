@@ -25,14 +25,18 @@ go.work.sum
 # 依赖目录
 node_modules/
 
-# 构建产物
-dist/
+# 前端源码构建产物
+front/dist/
 
 # Vditor 静态资源副本（由 front/scripts/sync-vditor-assets.mjs 从 node_modules 生成）
 front/public/vditor/
 
+# 嵌入 Go 二进制的前端构建产物（由 build.sh / build.ps1 生成，保留占位文件）
+server/web/dist/*
+!server/web/dist/.gitkeep
+
 # ===== 环境变量与密钥 =====
-# server/.env 含数据库密码、JWT_SECRET，禁止提交
+# server/.env 含 JWT_SECRET 等密钥，禁止提交
 .env
 .env.*
 !.env.example
@@ -49,6 +53,9 @@ Thumbs.db
 
 # ===== 运行时上传文件 =====
 server/uploads/
+
+# ===== 运行时 SQLite 数据库 =====
+server/data/
 
 # ===== 数据库备份 =====
 backups/

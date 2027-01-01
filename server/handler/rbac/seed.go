@@ -4,8 +4,10 @@ import (
 	"blog/dao"
 	"blog/dao/model"
 	"blog/dao/rbac"
+	"errors"
 	"log"
 
+	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
 
@@ -166,12 +168,7 @@ func EnsureDefaults() error {
 	}
 
 	// 5. 兼容旧库：权限节点管理已拆分为独立菜单，把仍挂在「角色权限」菜单下的权限节点操作迁移到新菜单
-	if err := dao.Db.Exec(`UPDATE permission p
-		JOIN permission old_parent ON old_parent.id = p.parent_id AND old_parent.code = 'menu:role' AND old_parent.deleted_at IS NULL
-		JOIN permission new_parent ON new_parent.code = 'menu:permission' AND new_parent.deleted_at IS NULL
-		SET p.parent_id = new_parent.id
-		WHERE p.code IN ('permission:list', 'permission:create', 'permission:update', 'permission:delete')
-		  AND p.deleted_at IS NULL`).Error; err != nil {
+	if err := migrateLegacyPermissionParents(); err != nil {
 		return err
 	}
 
@@ -179,4 +176,27 @@ func EnsureDefaults() error {
 	rbac.InvalidateAll()
 	log.Printf("RBAC 默认角色与权限目录初始化完成")
 	return nil
+}
+
+// migrateLegacyPermissionParents 把旧库中挂在「角色权限」菜单下的权限节点操作迁移到「权限节点」菜单。
+func migrateLegacyPermissionParents() error {
+	var oldParent model.Permission
+	if err := dao.Db.Where("code = ?", "menu:role").First(&oldParent).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	var newParent model.Permission
+	if err := dao.Db.Where("code = ?", "menu:permission").First(&newParent).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil
+		}
+		return err
+	}
+	return dao.Db.Model(&model.Permission{}).
+		Where("parent_id = ? AND code IN ?", oldParent.ID, []string{
+			"permission:list", "permission:create", "permission:update", "permission:delete",
+		}).
+		Update("parent_id", newParent.ID).Error
 }

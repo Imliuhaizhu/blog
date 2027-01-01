@@ -2,13 +2,10 @@ package dao
 
 import (
 	"blog/dao/model"
-	"errors"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
-
-	"gorm.io/gorm"
 )
 
 const configCacheTTL = 3 * time.Second
@@ -29,6 +26,13 @@ func loadConfigValues() map[string]string {
 	}
 	stale := configValuesCache.values
 	configValuesCache.RUnlock()
+	if Db == nil {
+		// 未初始化数据库（例如纯单元测试）时按未配置处理，让调用方回退到内置默认值。
+		if stale != nil {
+			return stale
+		}
+		return map[string]string{}
+	}
 
 	var rows []model.Config
 	if err := Db.Select("name, value").Find(&rows).Error; err != nil {
@@ -162,12 +166,13 @@ func ConfigCSV(name string, fallback []string) []string {
 func EnsureConfigDefaults(defaults []model.Config) error {
 	for _, item := range defaults {
 		var existing model.Config
-		err := Db.Select("id").Where("name = ?", item.Name).First(&existing).Error
-		if err == nil {
-			continue
+		// 用 Find + RowsAffected 判断是否存在，避免首次初始化时逐条产生 record not found 日志。
+		res := Db.Select("id").Where("name = ?", item.Name).Limit(1).Find(&existing)
+		if res.Error != nil {
+			return res.Error
 		}
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return err
+		if res.RowsAffected > 0 {
+			continue
 		}
 		if err := Db.Create(&item).Error; err != nil {
 			return err

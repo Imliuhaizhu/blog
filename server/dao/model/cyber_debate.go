@@ -19,7 +19,7 @@ const (
 // CyberDebate 赛博斗蛐蛐的一场比赛记录，消息列表以 JSON 存储在 messages 列。
 type CyberDebate struct {
 	ID           string                `gorm:"column:id;type:varchar(32);primaryKey;comment:比赛ID" json:"id"`
-	UserID       int64                 `gorm:"column:user_id;type:bigint;not null;index:idx_cyber_debates_user,priority:1;comment:创建用户ID" json:"-"`
+	UserID       int64                 `gorm:"column:user_id;not null;index:idx_cyber_debates_user,priority:1;comment:创建用户ID" json:"-"`
 	IsOwner      bool                  `gorm:"-" json:"is_owner,omitempty"`
 	Motion       string                `gorm:"column:motion;type:varchar(300);not null;comment:辩题" json:"motion"`
 	ProStance    string                `gorm:"column:pro_stance;type:varchar(300);not null;comment:正方立场" json:"pro_stance"`
@@ -28,9 +28,9 @@ type CyberDebate struct {
 	Status       string                `gorm:"column:status;type:varchar(16);not null;default:draft;index:idx_cyber_debates_status,priority:1;comment:状态 draft/running/completed/failed/stopped" json:"status"`
 	Stage        string                `gorm:"column:stage;type:varchar(64);not null;default:'';comment:当前环节" json:"stage"`
 	ResultJSON   string                `gorm:"column:result_json;type:text;comment:评委结果JSON" json:"-"`
-	MessagesJSON string                `gorm:"column:messages;type:json;comment:比赛消息列表JSON" json:"-"`
+	MessagesJSON string                `gorm:"column:messages;type:text;comment:比赛消息列表JSON" json:"-"`
 	Result       *CyberDebateVerdict   `gorm:"-" json:"result,omitempty"`
-	CreatedAt    time.Time             `gorm:"column:created_at;type:datetime;not null;default:CURRENT_TIMESTAMP;index:idx_cyber_debates_created,priority:1;comment:创建时间" json:"created_at"`
+	CreatedAt    time.Time             `gorm:"column:created_at;type:datetime;not null;index:idx_cyber_debates_created,priority:1;comment:创建时间" json:"created_at"`
 	StartedAt    *time.Time            `gorm:"column:started_at;type:datetime;comment:开始时间" json:"started_at,omitempty"`
 	FinishedAt   *time.Time            `gorm:"column:finished_at;type:datetime;comment:结束时间" json:"finished_at,omitempty"`
 	Messages     *[]CyberDebateMessage `gorm:"-" json:"messages,omitempty"`

@@ -8,7 +8,7 @@ const TableNameConfig = "config"
 
 // Config 配置表
 type Config struct {
-	ID        int64  `gorm:"column:id;type:bigint unsigned;primaryKey;autoIncrement:true;comment:主键ID" json:"id"`                        // 主键ID
+	ID        int64  `gorm:"column:id;primaryKey;autoIncrement:true;comment:主键ID" json:"id"`                                             // 主键ID
 	Name      string `gorm:"column:name;type:varchar(128);not null;uniqueIndex:uk_name,priority:1;comment:配置名字" json:"name"`             // 配置名字
 	Value     string `gorm:"column:value;type:text;not null;comment:配置值" json:"value"`                                                   // 配置值
 	GroupName string `gorm:"column:group_name;type:varchar(64);not null;index:idx_group_name,priority:1;comment:所属分组" json:"group_name"` // 所属分组

@@ -4,6 +4,7 @@ import (
 	"blog/dao"
 	"net/http"
 	"strings"
+	"sync"
 
 	"github.com/gin-gonic/gin"
 )
@@ -31,11 +32,24 @@ func loadAllowedCORSOrigins() map[string]struct{} {
 	return set
 }
 
-var allowedCORSOrigins = loadAllowedCORSOrigins()
+var (
+	allowedCORSOriginsMu sync.RWMutex
+	allowedCORSOrigins   = make(map[string]struct{})
+)
+
+// InitCORS 在数据库初始化完成后加载跨域白名单；服务启动时调用一次。
+func InitCORS() {
+	origins := loadAllowedCORSOrigins()
+	allowedCORSOriginsMu.Lock()
+	allowedCORSOrigins = origins
+	allowedCORSOriginsMu.Unlock()
+}
 
 func isAllowedCORSOrigin(origin string) bool {
 	normalized := strings.ToLower(strings.TrimRight(strings.TrimSpace(origin), "/"))
+	allowedCORSOriginsMu.RLock()
 	_, ok := allowedCORSOrigins[normalized]
+	allowedCORSOriginsMu.RUnlock()
 	return ok
 }
 

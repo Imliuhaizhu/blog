@@ -1,9 +1,6 @@
 package model
 
-import (
-	"encoding/json"
-	"strconv"
-)
+import "encoding/json"
 
 // EncodeInt64JSON 把 int64 列表编码为 JSON 数组文本，空列表编码为 "[]"。
 func EncodeInt64JSON(ids []int64) string {
@@ -28,9 +25,4 @@ func ParseInt64JSON(raw string) []int64 {
 		list = make([]int64, 0)
 	}
 	return list
-}
-
-// JSONContainsArg 生成 MySQL JSON_CONTAINS 的第二参数：JSON 数字文本。
-func JSONContainsArg(id int64) string {
-	return strconv.FormatInt(id, 10)
 }

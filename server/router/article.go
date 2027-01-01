@@ -9,8 +9,8 @@ import (
 
 // registerArticle 注册文章相关路由：前台文章浏览/点赞/排行/置顶与后台文章管理。
 func registerArticle(r *gin.Engine, admin *gin.RouterGroup) {
-	// 首页文章列表：GET /
-	r.GET("/", article.Front.Index)
+	// 首页文章列表：GET /article/list（/ 留给嵌入的前端 SPA 页面）。
+	r.GET("/article/list", article.Front.Index)
 	// 文章详情：GET /get_details?articleId=1，携带 token 时返回点赞状态。
 	r.GET("/get_details", middleware.OptionalAuth, article.Front.GetDetails)
 	// 文章点赞/取消点赞：POST /article/:id/like，需要登录。

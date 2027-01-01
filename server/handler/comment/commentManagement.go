@@ -51,7 +51,7 @@ func (adminHandler) Index(c *gin.Context) {
 	if keyword := strings.TrimSpace(req.Keyword); keyword != "" {
 		like := "%" + keyword + "%"
 		// user_id 就是注册时生成的十位数字账号，昵称可随时修改，按账号搜索才能准确定位用户。
-		query = query.Where("(c.content LIKE ? OR u.nickname LIKE ? OR CAST(c.user_id AS CHAR) LIKE ?)", like, like, like)
+		query = query.Where("(c.content LIKE ? OR u.nickname LIKE ? OR CAST(c.user_id AS TEXT) LIKE ?)", like, like, like)
 	}
 	if statusRaw := strings.TrimSpace(req.Status); statusRaw != "" {
 		status, err := strconv.Atoi(statusRaw)
@@ -80,7 +80,7 @@ func (adminHandler) Index(c *gin.Context) {
 	list := make([]api.AdminCommentItem, 0)
 	offset := (req.Page - 1) * req.PageSize
 	if err := query.
-		Select("c.id, c.article_id, COALESCE(a.title, '') AS article_title, c.user_id, CAST(c.user_id AS CHAR) AS account, u.nickname, c.content, " +
+		Select("c.id, c.article_id, COALESCE(a.title, '') AS article_title, c.user_id, CAST(c.user_id AS TEXT) AS account, u.nickname, c.content, " +
 			"c.status, c.ai_status, c.ai_reason, c.ai_reviewed_at, c.created_at").
 		Order("c.id DESC").
 		Limit(req.PageSize).
