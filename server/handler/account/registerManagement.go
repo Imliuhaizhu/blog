@@ -12,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 const (
@@ -121,7 +122,13 @@ func (handler) Register(c *gin.Context) {
 		EmailHash:    emailHash,
 		PasswordHash: hash,
 	}
-	if err := dao.Db.Create(&user).Error; err != nil {
+	// 新用户同时初始化 user_auth_state 账号安全状态记录。
+	if err := dao.Db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&user).Error; err != nil {
+			return err
+		}
+		return tx.Create(&model.UserAuthState{UserID: accountID}).Error
+	}); err != nil {
 		helper.Error(c, 1, "注册失败，请稍后重试")
 		return
 	}

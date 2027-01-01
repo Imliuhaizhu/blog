@@ -35,7 +35,6 @@ const (
 	CodeRateLimited     = "RATE_LIMITED"
 	CodeSensitive       = "SENSITIVE"
 	CodeGlobalMuted     = "GLOBAL_MUTED"
-	CodeRealNameNeeded  = "REALNAME_REQUIRED"
 	CodeSendFailed      = "SEND_FAILED"
 	CodeUnauthenticated = "UNAUTHENTICATED"
 )
@@ -60,18 +59,17 @@ type IncomingMessage struct {
 
 // ChatPayload 是广播给客户端的聊天消息。
 type ChatPayload struct {
-	Type            string `json:"type"`
-	ID              int64  `json:"id"`
-	UserID          int64  `json:"user_id"`
-	Username        string `json:"username"`
-	Identity        string `json:"identity,omitempty"`
-	Avatar          string `json:"avatar,omitempty"`
-	Content         string `json:"content"`
-	ReplyToID       int64  `json:"reply_to_id,omitempty"`
-	ReplyToUsername string `json:"reply_to_username,omitempty"`
-	ReplyToContent  string `json:"reply_to_content,omitempty"`
-	IPRegion        string `json:"ip_region,omitempty"`
-	CreatedAt       string `json:"created_at"`
+	Type            string   `json:"type"`
+	ID              int64    `json:"id"`
+	UserID          int64    `json:"user_id"`
+	Username        string   `json:"username"`
+	Identities      []string `json:"identities,omitempty"`
+	Avatar          string   `json:"avatar,omitempty"`
+	Content         string   `json:"content"`
+	ReplyToID       int64    `json:"reply_to_id,omitempty"`
+	ReplyToUsername string   `json:"reply_to_username,omitempty"`
+	ReplyToContent  string   `json:"reply_to_content,omitempty"`
+	CreatedAt       string   `json:"created_at"`
 }
 
 type SyncPayload struct {
@@ -193,13 +191,12 @@ func chatPayloadOf(msg StoredMessage) ChatPayload {
 		ID:              msg.ID,
 		UserID:          msg.UserID,
 		Username:        msg.Username,
-		Identity:        msg.Identity,
+		Identities:      msg.Identities,
 		Avatar:          msg.Avatar,
 		Content:         msg.Content,
 		ReplyToID:       msg.ReplyToID,
 		ReplyToUsername: msg.ReplyToUsername,
 		ReplyToContent:  msg.ReplyToContent,
-		IPRegion:        msg.IPRegion,
 		CreatedAt:       msg.CreatedAt.Format(time.RFC3339),
 	}
 }

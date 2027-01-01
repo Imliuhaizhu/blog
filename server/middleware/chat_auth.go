@@ -41,10 +41,6 @@ func loadChatAuth(c *gin.Context) (*auth.Claims, *chat.User, rbac.Identity, bool
 		abortChat(c, http.StatusInternalServerError, "服务暂时不可用")
 		return nil, nil, rbac.Identity{}, false
 	}
-	if user.Deleted {
-		abortChat(c, http.StatusUnauthorized, "账号不可用")
-		return nil, nil, rbac.Identity{}, false
-	}
 	if user.IsBannedAt(time.Now()) {
 		abortChat(c, http.StatusForbidden, "账号已被封禁")
 		return nil, nil, rbac.Identity{}, false

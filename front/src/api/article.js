@@ -62,6 +62,14 @@ export function fetchMyProfile() {
   return request("/get_my_profile");
 }
 
+export function fetchMyIdentities() {
+  return request("/user/identities");
+}
+
+export function updateMyIdentities(identities) {
+  return request("/user/identities", { method: "PUT", body: { identities } });
+}
+
 export function updateMyProfile(payload) {
   return request("/user/profile", { method: "PUT", body: payload });
 }

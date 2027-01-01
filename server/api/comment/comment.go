@@ -11,14 +11,14 @@ type GetCommentsReq struct {
 
 // CommentItem 是评论列表中的单条评论。
 type CommentItem struct {
-	ID        int64     `json:"id" description:"评论 ID"`
-	ArticleID int64     `json:"article_id" description:"所属文章 ID"`
-	UserID    int64     `json:"user_id" description:"评论用户 ID"`
-	Nickname  string    `json:"nickname" description:"评论用户昵称"`
-	Identity  string    `json:"identity" description:"评论用户对外展示的身份标识，空表示无"`
-	Avatar    string    `json:"avatar" description:"评论用户头像地址"`
-	Content   string    `json:"content" description:"评论正文"`
-	CreatedAt time.Time `json:"created_at" description:"评论发布时间"`
+	ID         int64     `json:"id" description:"评论 ID"`
+	ArticleID  int64     `json:"article_id" description:"所属文章 ID"`
+	UserID     int64     `json:"user_id" description:"评论用户 ID"`
+	Nickname   string    `json:"nickname" description:"评论用户昵称"`
+	Identities []string  `json:"identities" description:"评论用户对外展示的身份标识列表（最多 3 个），空表示无"`
+	Avatar     string    `json:"avatar" description:"评论用户头像地址"`
+	Content    string    `json:"content" description:"评论正文"`
+	CreatedAt  time.Time `json:"created_at" description:"评论发布时间"`
 }
 
 // CommentListResp 是评论列表接口的响应数据。

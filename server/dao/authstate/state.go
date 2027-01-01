@@ -1,5 +1,5 @@
-// Package authstate 管理账号级安全状态（user 表中的 token_version、封禁与注销字段）：
-// token_version 校验、封禁/注销判断与缓存。供鉴权中间件、登录、账号安全操作和聊天室共用，
+// Package authstate 管理账号级安全状态（user_auth_state 表中的 token_version 与封禁字段）：
+// token_version 校验、封禁判断与缓存。供鉴权中间件、登录、账号安全操作和聊天室共用，
 // 避免 middleware 反向依赖 handler/chat。
 package authstate
 
@@ -22,14 +22,12 @@ type State struct {
 	BannedUntil   *time.Time
 	BannedAt      *time.Time
 	BanReason     string
-	Deleted       bool
 }
 
 type cacheRecord struct {
 	tokenVersion  int
 	bannedForever bool
 	bannedUntil   *time.Time
-	deleted       bool
 	notFound      bool
 	expires       time.Time
 }
@@ -40,9 +38,9 @@ var stateCache sync.Map // map[int64]cacheRecord
 
 // Load 读取账号安全状态；用户不存在时返回零值快照。
 func Load(uid int64) (State, error) {
-	var u model.User
-	err := dao.Db.Select("token_version, banned_forever, banned_until, banned_at, ban_reason, deleted_at").
-		Where("id = ?", uid).
+	var u model.UserAuthState
+	err := dao.Db.Select("token_version, banned_forever, banned_until, banned_at, ban_reason").
+		Where("user_id = ?", uid).
 		First(&u).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return State{}, nil
@@ -56,7 +54,6 @@ func Load(uid int64) (State, error) {
 		BannedUntil:   u.BannedUntil,
 		BannedAt:      u.BannedAt,
 		BanReason:     u.BanReason,
-		Deleted:       u.DeletedAt != nil && !u.DeletedAt.IsZero(),
 	}, nil
 }
 
@@ -78,9 +75,9 @@ func Check(uid int64, ver int) (int, string) {
 		}
 	}
 	if rec.expires.IsZero() {
-		var u model.User
-		err := dao.Db.Select("token_version, banned_forever, banned_until, deleted_at").
-			Where("id = ?", uid).
+		var u model.UserAuthState
+		err := dao.Db.Select("token_version, banned_forever, banned_until").
+			Where("user_id = ?", uid).
 			First(&u).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			rec = cacheRecord{notFound: true, expires: now.Add(cacheTTL)}
@@ -91,7 +88,6 @@ func Check(uid int64, ver int) (int, string) {
 				tokenVersion:  u.TokenVersion,
 				bannedForever: u.BannedForever,
 				bannedUntil:   u.BannedUntil,
-				deleted:       u.DeletedAt != nil && !u.DeletedAt.IsZero(),
 				expires:       now.Add(cacheTTL),
 			}
 		}
@@ -107,9 +103,6 @@ func evaluate(rec cacheRecord, ver int, now time.Time) (int, string) {
 		}
 		return 0, ""
 	}
-	if rec.deleted {
-		return http.StatusUnauthorized, "账号不可用"
-	}
 	if rec.bannedForever {
 		return http.StatusForbidden, "账号已被永久封禁"
 	}
@@ -124,8 +117,8 @@ func evaluate(rec cacheRecord, ver int, now time.Time) (int, string) {
 
 // GetTokenVersion 读取用户的令牌版本，用户不存在时返回 0。
 func GetTokenVersion(uid int64) int {
-	var u model.User
-	if err := dao.Db.Select("token_version").Where("id = ?", uid).First(&u).Error; err != nil {
+	var u model.UserAuthState
+	if err := dao.Db.Select("token_version").Where("user_id = ?", uid).First(&u).Error; err != nil {
 		return 0
 	}
 	return u.TokenVersion
@@ -134,7 +127,7 @@ func GetTokenVersion(uid int64) int {
 // IncrementTokenVersion 递增令牌版本（登出、改密、重置密码、踢下线、角色变更时使用），
 // 让旧 JWT 立即失效。
 func IncrementTokenVersion(uid int64) error {
-	res := dao.Db.Model(&model.User{}).Where("id = ?", uid).UpdateColumns(map[string]any{
+	res := dao.Db.Model(&model.UserAuthState{}).Where("user_id = ?", uid).UpdateColumns(map[string]any{
 		"token_version": gorm.Expr("token_version + 1"),
 		"updated_at":    time.Now(),
 	})
@@ -159,7 +152,7 @@ func Ban(uid int64, permanent bool, until *time.Time, reason string, now time.Ti
 	} else {
 		updates["banned_until"] = nil
 	}
-	if err := dao.Db.Model(&model.User{}).Where("id = ?", uid).UpdateColumns(updates).Error; err != nil {
+	if err := dao.Db.Model(&model.UserAuthState{}).Where("user_id = ?", uid).UpdateColumns(updates).Error; err != nil {
 		return err
 	}
 	Invalidate(uid)
@@ -168,8 +161,8 @@ func Ban(uid int64, permanent bool, until *time.Time, reason string, now time.Ti
 
 // Unban 清除封禁状态，返回是否确实移出了封禁名单；解除后旧令牌仍需重新登录获取新版本。
 func Unban(uid int64) (bool, error) {
-	var u model.User
-	if err := dao.Db.Select("banned_forever, banned_until").Where("id = ?", uid).First(&u).Error; err != nil {
+	var u model.UserAuthState
+	if err := dao.Db.Select("banned_forever, banned_until").Where("user_id = ?", uid).First(&u).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return false, nil
 		}
@@ -178,7 +171,7 @@ func Unban(uid int64) (bool, error) {
 	if !u.BannedForever && u.BannedUntil == nil {
 		return false, nil
 	}
-	if err := dao.Db.Model(&model.User{}).Where("id = ?", uid).UpdateColumns(map[string]any{
+	if err := dao.Db.Model(&model.UserAuthState{}).Where("user_id = ?", uid).UpdateColumns(map[string]any{
 		"banned_forever": false,
 		"banned_until":   nil,
 		"banned_at":      nil,

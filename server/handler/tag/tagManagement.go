@@ -35,17 +35,21 @@ func (adminHandler) List(c *gin.Context) {
 		return
 	}
 
-	// 统计每个标签被多少篇文章引用（标签 ID 保存在 article.tag_ids JSON 中）。
-	var articles []model.Article
-	if err := dao.Db.Model(&model.Article{}).Select("tag_ids").Find(&articles).Error; err != nil {
+	// 统计每个标签被多少篇文章引用（article_tag 关联表）。
+	var rows []struct {
+		TagID        int64
+		ArticleCount int64
+	}
+	if err := dao.Db.Model(&model.ArticleTag{}).
+		Select("tag_id, COUNT(*) AS article_count").
+		Group("tag_id").
+		Scan(&rows).Error; err != nil {
 		helper.Error(c, 1, "获取标签列表失败")
 		return
 	}
-	counts := make(map[int64]int64)
-	for _, article := range articles {
-		for _, tagID := range article.TagIDList() {
-			counts[tagID]++
-		}
+	counts := make(map[int64]int64, len(rows))
+	for _, row := range rows {
+		counts[row.TagID] = row.ArticleCount
 	}
 
 	list := make([]api.TagListItem, 0, len(tags))
@@ -163,8 +167,8 @@ func (adminHandler) Delete(c *gin.Context) {
 	}
 
 	var articleCount int64
-	if err := dao.Db.Model(&model.Article{}).
-		Where("JSON_CONTAINS(tag_ids, ?)", model.JSONContainsArg(id)).
+	if err := dao.Db.Model(&model.ArticleTag{}).
+		Where("tag_id = ?", id).
 		Count(&articleCount).Error; err != nil {
 		helper.Error(c, 1, "校验文章引用失败，请稍后重试")
 		return

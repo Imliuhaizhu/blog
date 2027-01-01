@@ -5,7 +5,7 @@
 CREATE TABLE `article`
 (
     `id`         BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
-    `category_id` BIGINT UNSIGNED NOT NULL DEFAULT 0 COMMENT '所属分类ID，关联 category.id',
+    `category_id` BIGINT          NOT NULL COMMENT '所属分类ID，关联 category.id',
     `user_id`    BIGINT UNSIGNED NOT NULL DEFAULT 1 COMMENT '作者用户ID，关联 user.id',
     `created_at` DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     `title`      VARCHAR(255) NOT NULL COMMENT '文章标题',
@@ -50,6 +50,7 @@ CREATE TABLE `config`
     `name`       VARCHAR(128)    NOT NULL COMMENT '配置名字',
     `value`      TEXT            NOT NULL COMMENT '配置值',
     `group_name` VARCHAR(64)     NOT NULL DEFAULT '' COMMENT '所属分组',
+    `remarks`    VARCHAR(500)    NOT NULL DEFAULT '' COMMENT '配置备注：含义、单位、使用位置',
     PRIMARY KEY (`id`),
     UNIQUE KEY `uk_name` (`name`),
     KEY `idx_group_name` (`group_name`)
@@ -79,6 +80,18 @@ CREATE TABLE `article_like`
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='文章点赞表';
 ```
 
+## 用户置顶文章表
+```sql
+CREATE TABLE `user_pinned_article`
+(
+    `user_id`    BIGINT          NOT NULL COMMENT '用户ID',
+    `article_id` BIGINT UNSIGNED NOT NULL COMMENT '文章ID',
+    `sort`       INT             NOT NULL DEFAULT 0 COMMENT '展示顺序，越小越靠前',
+    PRIMARY KEY (`user_id`, `article_id`),
+    KEY `idx_user_sort` (`user_id`, `sort`)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户置顶文章表';
+```
+
 ## 邮箱验证码表
 ```sql
 CREATE TABLE `email_code`
@@ -97,7 +110,7 @@ CREATE TABLE `email_code`
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='邮箱验证码表';
 ```
 
-> 聊天室相关表（`chat_messages`、`user_auth_state`、`chat_user_states`、`chat_reports`、`chat_audit_logs`、`chat_moderation_logs`、`chat_settings`）以及 `comment`、`article_like`、`ai_review_log`、`user_profile`、`email_code` 由服务启动时 `AutoMigrate` 自动创建/补列；`user`、`article`、`category`、`tag`、`config`、`article_tag` 为核心基础表，新环境需先按本文档建表。
+> 服务启动时由 `AutoMigrate` 自动创建/补列的表：`comment`、`comment_review_log`、`chat_messages`、`chat_reports`、`cyber_debates`、`email_code`、`role`、`permission`、`audit_log`、`article_tag`、`article_like`、`user_role`、`user_pinned_article`、`user_identity`、`user_auth_state`；`user`、`article`、`category`、`tag`、`config` 为核心基础表，新环境需先按本文档建表。`audit_log` 统一承载后台审计（`module=admin`）、聊天室审计（`module=chat`）与内容审核记录（`module=chat_moderation`），聊天室全员禁言设置持久化在 `config` 表的 `chat.global_muted` 配置项中。
 
 ## 账号安全状态表 user_auth_state（与 user 一对一，全站鉴权使用）
 ```sql
@@ -109,50 +122,22 @@ CREATE TABLE `user_auth_state`
     `banned_until`   DATETIME     DEFAULT NULL COMMENT '限时封禁截止时间；未封禁或永久封禁为 NULL',
     `banned_at`      DATETIME     DEFAULT NULL COMMENT '封禁操作时间',
     `ban_reason`     VARCHAR(200) NOT NULL DEFAULT '' COMMENT '封禁原因（面向用户展示）',
-    `deleted_at`     DATETIME     DEFAULT NULL COMMENT '账号注销时间；非 NULL 表示账号已注销不可用',
     `updated_at`     DATETIME     NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '最后更新时间',
     PRIMARY KEY (`user_id`)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='用户账号安全状态表（与 user 一对一，全站鉴权使用）';
-```
-
-## 聊天室用户状态扩展表 chat_user_states（只保留聊天室语义字段）
-```sql
-CREATE TABLE `chat_user_states`
-(
-    `user_id`          BIGINT      NOT NULL COMMENT '用户ID，关联 user.id（一对一主键）',
-    `real_name_status` TINYINT     NOT NULL DEFAULT 0 COMMENT '实名认证状态（预留）：0 未实名，1 已实名',
-    `phone_masked`     VARCHAR(20) DEFAULT NULL COMMENT '实名认证预留的脱敏手机号',
-    `ip_region`        VARCHAR(32) NOT NULL DEFAULT '' COMMENT '最近一次在聊天室的 IP 归属地（地区级）',
-    `muted_until`      DATETIME    DEFAULT NULL COMMENT '禁言截止时间；NULL 或已过期表示未禁言',
-    `updated_at`       DATETIME    NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '最后更新时间',
-    PRIMARY KEY (`user_id`)
-) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci COMMENT='聊天室用户状态扩展表（只保存禁言、实名预留、最近归属地）';
 ```
 
 # 用户数据表
 ```sql
 CREATE TABLE `user`
 (
-    `id`            BIGINT          NOT NULL AUTO_INCREMENT COMMENT '主键ID，注册时生成的十位数字账号',
-    `nickname`      VARCHAR(64)     NOT NULL COMMENT '用户昵称（展示昵称，允许重名）',
-    `email`         VARCHAR(255)    NOT NULL COMMENT '绑定邮箱（AES-256-GCM 密文，登录账号）',
-    `password_hash` VARCHAR(255)    NOT NULL COMMENT '密码哈希（SHA-256 摘要经 bcrypt 处理，禁止存明文）',
-    `created_at`    DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '注册时间',
-    `email_hash`    VARCHAR(64)     NOT NULL COMMENT '邮箱查找哈希（SHA-256），登录查找与唯一性校验使用',
-    PRIMARY KEY (`id`),
-    UNIQUE KEY `uk_email_hash` (`email_hash`)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT ='用户表（账号基本信息；token版本、封禁、注销见 user_auth_state）';
-```
-
-> 新用户注册时由后端随机生成 10 位数字 ID（1000000000~9999999999）作为主键，登录统一使用「邮箱 + 密码 + 邮箱验证码」。
-> 昵称只作展示，允许重名，账号之间以 ID 区分；邮箱经 AES-256-GCM 加密存储，唯一性由 `email_hash`（SHA-256）保证，注册时需先发送邮箱验证码证明邮箱属于本人（2 分钟内有效）。
-> 角色统一由 RBAC 表（`role` / `user_role` / `role_permission`）维护，不再在 `user` 表保存 `role` 字段；内置 `admin` 角色为超级管理员。
-
-# 用户个人信息表
-```sql
-CREATE TABLE `user_profile`
-(
-    `user_id`         BIGINT UNSIGNED NOT NULL COMMENT '用户ID，关联 user.id（一对一主键）',
+    `id`              BIGINT          NOT NULL AUTO_INCREMENT COMMENT '主键ID，注册时生成的十位数字账号',
+    `nickname`        VARCHAR(64)     NOT NULL COMMENT '用户昵称（展示昵称，允许重名）',
+    `email`           VARCHAR(255)    NOT NULL COMMENT '绑定邮箱（AES-256-GCM 密文，登录账号）',
+    `password_hash`   VARCHAR(255)    NOT NULL COMMENT '密码哈希（SHA-256 摘要经 bcrypt 处理，禁止存明文）',
+    `created_at`      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '注册时间',
+    `email_hash`      VARCHAR(64)     NOT NULL COMMENT '邮箱查找哈希（SHA-256），登录查找与唯一性校验使用',
+    `muted_until`     DATETIME        DEFAULT NULL COMMENT '禁言截止时间；NULL 或已过期表示未禁言',
     `avatar`          VARCHAR(255)    NOT NULL DEFAULT '' COMMENT '头像图片访问地址',
     `signature`       VARCHAR(255)    NOT NULL DEFAULT '' COMMENT '个性签名',
     `address`         VARCHAR(128)    NOT NULL DEFAULT '' COMMENT '现居地址',
@@ -161,12 +146,36 @@ CREATE TABLE `user_profile`
     `social_accounts` TEXT COMMENT '社交账号列表（JSON 数组，元素为 name/url；GitHub 等统一在此维护）',
     `tech_fields`     TEXT COMMENT '技术领域标签列表（JSON 字符串数组）',
     `hobbies`         TEXT COMMENT '兴趣爱好标签列表（JSON 字符串数组）',
-    `pinned_articles` TEXT COMMENT '置顶文章ID列表（JSON 数字数组，顺序即展示顺序）',
-    `identity`        VARCHAR(32)     NOT NULL DEFAULT '' COMMENT '自定义对外身份标识；为空时默认取最高启用的角色名称',
-    `updated_at`      DATETIME(3) DEFAULT NULL COMMENT '最后更新时间',
-    PRIMARY KEY (`user_id`)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT ='用户个人信息表（与 user 一对一）';
+    `updated_at`      DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '最后更新时间',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_email_hash` (`email_hash`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COMMENT ='用户表（账号核心信息、个人资料与禁言状态；token版本与封禁见 user_auth_state）';
 ```
+
+> 新用户注册时由后端随机生成 10 位数字 ID（1000000000~9999999999）作为主键，登录统一使用「邮箱 + 密码 + 邮箱验证码」；注册成功后在同一事务内初始化对应的 `user_auth_state` 记录。
+> 昵称只作展示，允许重名，账号之间以 ID 区分；邮箱经 AES-256-GCM 加密存储，唯一性由 `email_hash`（SHA-256）保证，注册时需先发送邮箱验证码证明邮箱属于本人（2 分钟内有效）。
+> 角色统一由 RBAC 表（`role` / `user_role`）维护，不再在 `user` 表保存角色字段；置顶文章见 `user_pinned_article`；对外展示身份见 `user_identity`；内置 `admin` 角色为超级管理员。
+> 原 `user_profile` 一对一资料表已并入 `user`（头像、签名、地址、求学/工作经历、社交账号、技术领域、兴趣爱好），存量库迁移脚本见 `doc/migrations/20261230_merge_user_profile_into_user.sql`。
+
+## 用户展示身份表 user_identity（与 user 一对多，最多 3 条）
+```sql
+CREATE TABLE `user_identity`
+(
+    `id`       BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    `user_id`  BIGINT          NOT NULL COMMENT '用户ID，关联 user.id',
+    `role_id`  BIGINT          DEFAULT NULL COMMENT '来源角色ID，关联 role.id；为 NULL 表示自定义头衔',
+    `identity` VARCHAR(32)     DEFAULT NULL COMMENT '自定义头衔文本（最多 20 字）；来源于角色时为 NULL，展示时取 role.name',
+    `sort`     INT             NOT NULL DEFAULT 0 COMMENT '展示顺序，1~3，越小越靠前',
+    PRIMARY KEY (`id`),
+    UNIQUE KEY `uk_user_role` (`user_id`, `role_id`),
+    UNIQUE KEY `uk_user_identity` (`user_id`, `identity`),
+    KEY `idx_user_sort` (`user_id`, `sort`),
+    CONSTRAINT `chk_user_identity_source` CHECK ((`role_id` IS NULL) <> (`identity` IS NULL))
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT = '用户对外展示身份表（与 user 一对多，最多 3 条；仅展示不参与鉴权）';
+```
+
+> 每条身份二选一：`role_id` 非空表示来源于角色（展示时取 `role.name`，角色改名自动同步，角色停用或被收回后自动过滤），`identity` 非空表示自定义头衔。每用户最多 3 条（应用层校验），按 `sort` 升序展示；未配置任何记录时回退为"全部启用角色名按 `role.sort, role.id` 排序取前 3 个"。
+> 管理员（`user:update-identity`）可通过 `PUT /admin/user/identity` 为目标用户设置角色身份与自定义头衔；本人可通过 `PUT /user/identities` 从自己拥有的启用角色中选择/移除并保序，自定义头衔只能由管理员新增。存量库迁移脚本见 `doc/migrations/20261230_add_user_identity_table.sql`。
 
 # 文章评论表
 ```sql
@@ -178,8 +187,8 @@ CREATE TABLE `comment`
     `content`        VARCHAR(500)    NOT NULL COMMENT '评论内容',
     `status`         TINYINT         NOT NULL DEFAULT 0 COMMENT '评论状态：0待审 1已发布 2已驳回',
     `ai_status`      TINYINT         NOT NULL DEFAULT 0 COMMENT 'AI审阅状态：0待审阅 1已审阅 2审阅存疑 3审阅失败',
-    `ai_reason`      VARCHAR(500)    NOT NULL DEFAULT '' COMMENT 'AI审阅驳回理由或者是存疑理由或者失败原因',
-    `ai_reviewed_at` DATETIME        DEFAULT NULL COMMENT 'AI审阅完成时间',
+    `ai_reason`      VARCHAR(500)    NOT NULL DEFAULT '' COMMENT '最近一次审核理由（AI 或人工）',
+    `ai_reviewed_at` DATETIME        DEFAULT NULL COMMENT '最近一次审核完成时间',
     `created_at`     DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
     PRIMARY KEY (`id`),
     KEY `idx_article_id` (`article_id`),
@@ -193,26 +202,34 @@ CREATE TABLE `comment`
 > 通过时 `ai_status = 1` 且 `status = 1`；驳回时 `ai_status = 1` 且 `status = 2` 并写入驳回理由；
 > 存疑时 `ai_status = 2`、`status` 保持 0 并写入存疑理由；失败时 `ai_status = 3`、`status` 保持 0 并写入失败原因。
 
-# AI 评论审阅日志表
+# 评论审核日志表
 ```sql
-CREATE TABLE `ai_review_log`
+CREATE TABLE `comment_review_log`
 (
-    `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '主键ID',
+    `id`                BIGINT UNSIGNED NOT NULL AUTO_INCREMENT COMMENT '日志ID',
     `comment_id`        BIGINT UNSIGNED NOT NULL COMMENT '评论ID',
-    `model`             VARCHAR(64)     NOT NULL DEFAULT '' COMMENT '审阅模型',
-    `success`           TINYINT(1)      NOT NULL DEFAULT 0 COMMENT '是否成功',
-    `latency_ms`        INT             NOT NULL DEFAULT 0 COMMENT '调用耗时(毫秒)',
-    `prompt_tokens`     INT             NOT NULL DEFAULT 0 COMMENT '输入token数',
-    `completion_tokens` INT             NOT NULL DEFAULT 0 COMMENT '输出token数',
-    `error`             VARCHAR(500)    NOT NULL DEFAULT '' COMMENT '失败原因',
-    `created_at`        DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '创建时间',
+    `source`            VARCHAR(16)     NOT NULL COMMENT '来源：ai/rule/quota/manual/system',
+    `reviewer_id`       BIGINT          DEFAULT NULL COMMENT '人工操作的管理员ID，非人工为 NULL',
+    `model`             VARCHAR(64)     NOT NULL DEFAULT '' COMMENT 'AI 模型名',
+    `decision`          VARCHAR(16)     NOT NULL DEFAULT '' COMMENT '结论：pass/reject/doubt/failed/published/rejected/re_review',
+    `result_status`     TINYINT         NOT NULL DEFAULT 0 COMMENT '本次操作后的评论审核状态（ai_status）',
+    `reason`            VARCHAR(500)    NOT NULL DEFAULT '' COMMENT 'AI 理由或人工审核理由',
+    `success`           TINYINT(1)      NOT NULL DEFAULT 0 COMMENT 'AI 调用是否成功',
+    `error`             VARCHAR(500)    NOT NULL DEFAULT '' COMMENT 'AI 调用失败原因',
+    `latency_ms`        INT             NOT NULL DEFAULT 0 COMMENT 'AI 调用耗时(毫秒)',
+    `prompt_tokens`     INT             NOT NULL DEFAULT 0 COMMENT '输入 token 数',
+    `completion_tokens` INT             NOT NULL DEFAULT 0 COMMENT '输出 token 数',
+    `created_at`        DATETIME        NOT NULL DEFAULT CURRENT_TIMESTAMP COMMENT '审阅时间',
     PRIMARY KEY (`id`),
-    KEY `idx_comment_id` (`comment_id`)
-) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT ='AI 评论审阅日志表';
+    KEY `idx_comment_created` (`comment_id`, `created_at`),
+    KEY `idx_created_source` (`created_at`, `source`)
+) ENGINE = InnoDB DEFAULT CHARSET = utf8mb4 COLLATE = utf8mb4_0900_ai_ci COMMENT ='评论审核日志表';
 ```
 
+> 每次审核动作都会写入一条日志：AI 调用（`source=ai`，含模型、耗时、token 数与失败原因）、规则预检（`rule`）、额度拦截（`quota`）、人工通过/驳回/转入人工审阅（`manual`，带 `reviewer_id`）；`comment` 只保留当前状态与最近一次审核理由。
+
 > AI 审阅的默认配置由服务启动时自动写入 `config` 表 `comment` 分组（含 `ai.review_prompt`）；`DEEPSEEK_API_KEY` 只放 `server/.env`。
-> 站点基础配置由服务启动时自动写入 `config` 表 `site` 分组：`site.title`（站点标题）、`site.subtitle`（副标题）、`site.report_email`（前台举报邮箱）；`ai.` 与 `site.` 前缀为内置配置，后台只允许修改值，不允许改名或删除。
+> 站点基础配置由服务启动时自动写入 `config` 表 `site` 分组：`site.title`（站点标题）、`site.subtitle`（副标题）、`site.report_email`（前台举报邮箱）；`ai.`、`site.`、`legal.`、`chat.`、`comment.`、`cyber_debate.`、`upload.`、`rate_limit.`、`account.`、`article.`、`email.`、`auth.`、`security.` 前缀为内置配置，后台只允许修改值，不允许改名或删除。
 
 ## 测试数据
 ```sql

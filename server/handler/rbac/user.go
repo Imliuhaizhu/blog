@@ -50,10 +50,11 @@ func (handler) ListUsers(c *gin.Context) {
 	// 2. 构造一个"可复用的查询"闭包：count 和查列表需要同一套筛选条件，
 	//    所以用函数每次返回一个新的 *gorm.DB，避免条件互相污染
 	build := func() *gorm.DB {
-		q := dao.Db.Table(model.TableNameUser + " AS u")
-		// 按角色筛选：role_ids JSON 数组包含指定角色 ID 即命中
+		q := dao.Db.Table(model.TableNameUser + " AS u").
+			Joins("LEFT JOIN user_auth_state AS ua ON ua.user_id = u.id")
+		// 按角色筛选：user_role 关联表存在对应绑定即命中
 		if req.RoleID > 0 {
-			q = q.Where("JSON_CONTAINS(u.role_ids, ?)", model.JSONContainsArg(req.RoleID))
+			q = q.Where("EXISTS (SELECT 1 FROM user_role ur WHERE ur.user_id = u.id AND ur.role_id = ?)", req.RoleID)
 		}
 		// 按 ID、昵称或邮箱哈希模糊搜索
 		if keyword != "" {
@@ -86,7 +87,7 @@ func (handler) ListUsers(c *gin.Context) {
 		MutedUntil    *time.Time
 	}
 	if err := build().
-		Select("u.id, u.nickname, u.email, u.created_at, COALESCE(u.banned_forever, 0) AS banned_forever, u.banned_until, u.muted_until").
+		Select("u.id, u.nickname, u.email, u.created_at, COALESCE(ua.banned_forever, 0) AS banned_forever, ua.banned_until, u.muted_until").
 		Order("u.id DESC").
 		Offset((req.Page - 1) * req.PageSize).
 		Limit(req.PageSize).
@@ -128,19 +129,20 @@ func (handler) ListUsers(c *gin.Context) {
 		if plain, err := helper.DecryptEmail(row.Email); err == nil {
 			email = helper.MaskEmail(plain)
 		}
+		display := identities[row.ID]
 		list = append(list, api.AdminUserItem{
-			ID:              row.ID,
-			Nickname:        row.Nickname,
-			Email:           email,
-			Roles:           roles,
-			IsAdmin:         isAdmin,
-			Identity:        identities[row.ID].Final,
-			DefaultIdentity: identities[row.ID].Default,
-			CustomIdentity:  identities[row.ID].Custom,
-			Status:          status,
-			BannedUntil:     row.BannedUntil,
-			MutedUntil:      row.MutedUntil,
-			CreatedAt:       row.CreatedAt,
+			ID:                 row.ID,
+			Nickname:           row.Nickname,
+			Email:              email,
+			Roles:              roles,
+			IsAdmin:            isAdmin,
+			Identities:         display.Final,
+			DefaultIdentities:  display.DefaultNames(),
+			SelectedIdentities: identityItemsOf(display.Selected),
+			Status:             status,
+			BannedUntil:        row.BannedUntil,
+			MutedUntil:         row.MutedUntil,
+			CreatedAt:          row.CreatedAt,
 		})
 	}
 
@@ -153,28 +155,32 @@ func loadUserRoles(userIDs []int64) map[int64][]api.UserRoleItem {
 	if len(userIDs) == 0 {
 		return result
 	}
-	var users []model.User
-	if err := dao.Db.Model(&model.User{}).
-		Select("id, role_ids").
-		Where("id IN ?", userIDs).
-		Find(&users).Error; err != nil {
-		log.Printf("查询用户角色失败: %v", err)
+	var assignments []struct {
+		UserID int64
+		RoleID int64
+	}
+	if err := dao.Db.Model(&model.UserRole{}).
+		Select("user_id, role_id").
+		Where("user_id IN ?", userIDs).
+		Scan(&assignments).Error; err != nil {
+		log.Printf("查询用户角色关联失败: %v", err)
 		return result
 	}
-	roleSetByUser := make(map[int64]map[int64]struct{}, len(users))
+	roleSetByUser := make(map[int64]map[int64]struct{}, len(userIDs))
 	allRoleIDs := make([]int64, 0)
 	roleSeen := make(map[int64]struct{})
-	for _, user := range users {
-		set := make(map[int64]struct{})
-		for _, roleID := range user.RoleIDList() {
-			set[roleID] = struct{}{}
-			if _, ok := roleSeen[roleID]; ok {
-				continue
-			}
-			roleSeen[roleID] = struct{}{}
-			allRoleIDs = append(allRoleIDs, roleID)
+	for _, row := range assignments {
+		set := roleSetByUser[row.UserID]
+		if set == nil {
+			set = make(map[int64]struct{})
+			roleSetByUser[row.UserID] = set
 		}
-		roleSetByUser[user.ID] = set
+		set[row.RoleID] = struct{}{}
+		if _, ok := roleSeen[row.RoleID]; ok {
+			continue
+		}
+		roleSeen[row.RoleID] = struct{}{}
+		allRoleIDs = append(allRoleIDs, row.RoleID)
 	}
 	if len(allRoleIDs) == 0 {
 		return result
@@ -187,13 +193,16 @@ func loadUserRoles(userIDs []int64) map[int64][]api.UserRoleItem {
 		log.Printf("查询角色失败: %v", err)
 		return result
 	}
-	for _, user := range users {
-		set := roleSetByUser[user.ID]
+	for _, userID := range userIDs {
+		set := roleSetByUser[userID]
+		if len(set) == 0 {
+			continue
+		}
 		for _, role := range roles {
 			if _, ok := set[role.ID]; !ok {
 				continue
 			}
-			result[user.ID] = append(result[user.ID], api.UserRoleItem{
+			result[userID] = append(result[userID], api.UserRoleItem{
 				ID:     role.ID,
 				Code:   role.Code,
 				Name:   role.Name,
@@ -294,8 +303,8 @@ func (handler) AssignUserRoles(c *gin.Context) {
 			return
 		}
 		var adminCount int64
-		if err := dao.Db.Model(&model.User{}).
-			Where("JSON_CONTAINS(role_ids, ?)", model.JSONContainsArg(adminRole.ID)).
+		if err := dao.Db.Model(&model.UserRole{}).
+			Where("role_id = ?", adminRole.ID).
 			Count(&adminCount).Error; err != nil {
 			helper.Error(c, 1, "分配角色失败，请稍后重试")
 			return
@@ -308,13 +317,22 @@ func (handler) AssignUserRoles(c *gin.Context) {
 
 	// 7. 记录修改前的角色编码（审计日志 before 快照）
 	beforeCodes := loadUserRoleCodes(req.UserID)
-	// 8. 覆盖式保存：直接更新用户行的 role_ids JSON
-	err := dao.Db.Model(&model.User{}).
-		Where("id = ?", req.UserID).
-		UpdateColumns(map[string]any{
-			"role_ids":   model.EncodeInt64JSON(roleIDs),
-			"updated_at": time.Now(),
-		}).Error
+	// 8. 覆盖式保存：事务内先清空旧关联，再批量写入 user_role
+	err := dao.Db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Where("user_id = ?", req.UserID).Delete(&model.UserRole{}).Error; err != nil {
+			return err
+		}
+		if len(roleIDs) > 0 {
+			rows := make([]model.UserRole, 0, len(roleIDs))
+			for _, roleID := range roleIDs {
+				rows = append(rows, model.UserRole{UserID: req.UserID, RoleID: roleID})
+			}
+			if err := tx.Create(&rows).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 	if err != nil {
 		log.Printf("分配用户角色失败 user_id=%d: %v", req.UserID, err)
 		helper.Error(c, 1, "分配角色失败，请稍后重试")
@@ -336,17 +354,13 @@ func (handler) AssignUserRoles(c *gin.Context) {
 	helper.Success(c, api.AssignUserRolesResp{}, "分配角色成功")
 }
 
-// UpdateUserIdentity 修改用户对外展示的身份标识；identity 传空表示恢复默认角色身份。
-// 请求示例：PUT /admin/user/identity {"user_id":1000000002,"identity":"内容主编"}
+// UpdateUserIdentity 修改用户对外展示的身份列表（角色身份或自定义头衔，最多 3 个）；
+// identities 传空数组表示清除显式选择、恢复默认角色身份。
+// 请求示例：PUT /admin/user/identity {"user_id":1000000002,"identities":[{"role_id":12},{"role_id":0,"name":"内容主编"}]}
 func (handler) UpdateUserIdentity(c *gin.Context) {
 	var req api.UpdateUserIdentityReq
 	if err := c.ShouldBindJSON(&req); err != nil {
 		helper.Error(c, 1, "用户 ID 不能为空")
-		return
-	}
-	identity, msg := validateUserIdentity(req.Identity)
-	if msg != "" {
-		helper.Error(c, 1, msg)
 		return
 	}
 
@@ -360,10 +374,16 @@ func (handler) UpdateUserIdentity(c *gin.Context) {
 		return
 	}
 
-	before := rbac.LoadDisplayIdentity(req.UserID)
-	err := dao.Db.Model(&model.User{}).
-		Where("id = ?", req.UserID).
-		UpdateColumns(map[string]any{"identity": identity, "updated_at": time.Now()}).Error
+	before := rbac.LoadDisplayIdentities([]int64{req.UserID})[req.UserID]
+	items, msg := buildIdentitySelections(req.Identities, roleNameMap(before), nil, true)
+	if msg != "" {
+		helper.Error(c, 1, msg)
+		return
+	}
+
+	err := dao.Db.Transaction(func(tx *gorm.DB) error {
+		return saveDisplayIdentities(tx, req.UserID, items)
+	})
 	if err != nil {
 		log.Printf("保存用户身份标识失败 user_id=%d: %v", req.UserID, err)
 		helper.Error(c, 1, "修改身份标识失败，请稍后重试")
@@ -372,9 +392,9 @@ func (handler) UpdateUserIdentity(c *gin.Context) {
 
 	after := rbac.LoadDisplayIdentity(req.UserID)
 	recordAudit(c, "user.update_identity", "user", req.UserID,
-		map[string]any{"identity": before},
-		map[string]any{"identity": after})
-	helper.Success(c, api.UpdateUserIdentityResp{UserID: req.UserID, Identity: after}, "身份标识已更新")
+		map[string]any{"identities": before.Final},
+		map[string]any{"identities": after})
+	helper.Success(c, api.UpdateUserIdentityResp{UserID: req.UserID, Identities: after}, "身份标识已更新")
 }
 
 // validateUserIdentity 清洗并校验自定义身份标识；空值合法，表示恢复默认角色身份。
@@ -418,18 +438,10 @@ func uniqueInt64(ids []int64) []int64 {
 
 // userHasActiveAdminRole 判断用户是否拥有启用中的超级管理员角色；查询失败按非管理员处理。
 func userHasActiveAdminRole(userID int64) bool {
-	var user model.User
-	if err := dao.Db.Select("role_ids").Where("id = ?", userID).First(&user).Error; err != nil {
-		log.Printf("查询用户管理员角色失败 user_id=%d: %v", userID, err)
-		return false
-	}
-	roleIDs := user.RoleIDList()
-	if len(roleIDs) == 0 {
-		return false
-	}
 	var count int64
-	if err := dao.Db.Model(&model.Role{}).
-		Where("id IN ? AND code = ? AND status = ?", roleIDs, model.AdminRoleCode, model.RoleStatusEnabled).
+	if err := dao.Db.Table(model.TableNameUserRole+" AS ur").
+		Joins("JOIN `role` AS r ON r.id = ur.role_id").
+		Where("ur.user_id = ? AND r.code = ? AND r.status = ?", userID, model.AdminRoleCode, model.RoleStatusEnabled).
 		Count(&count).Error; err != nil {
 		log.Printf("查询用户管理员角色失败 user_id=%d: %v", userID, err)
 		return false
@@ -440,25 +452,13 @@ func userHasActiveAdminRole(userID int64) bool {
 // loadUserRoleCodes 查询用户当前绑定的所有角色编码（含停用角色），用于审计日志记录。
 func loadUserRoleCodes(userID int64) []string {
 	codes := make([]string, 0)
-	var user model.User
-	if err := dao.Db.Select("role_ids").Where("id = ?", userID).First(&user).Error; err != nil {
+	if err := dao.Db.Table(model.TableNameUserRole+" AS ur").
+		Joins("JOIN `role` AS r ON r.id = ur.role_id").
+		Where("ur.user_id = ?", userID).
+		Order("r.sort ASC, r.id ASC").
+		Pluck("r.code", &codes).Error; err != nil {
 		log.Printf("查询用户角色编码失败 user_id=%d: %v", userID, err)
-		return codes
-	}
-	roleIDs := user.RoleIDList()
-	if len(roleIDs) == 0 {
-		return codes
-	}
-	var roles []model.Role
-	if err := dao.Db.Select("id, code").
-		Where("id IN ?", roleIDs).
-		Order("sort ASC, id ASC").
-		Find(&roles).Error; err != nil {
-		log.Printf("查询用户角色编码失败 user_id=%d: %v", userID, err)
-		return codes
-	}
-	for _, role := range roles {
-		codes = append(codes, role.Code)
+		return []string{}
 	}
 	return codes
 }

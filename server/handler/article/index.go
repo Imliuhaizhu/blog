@@ -41,9 +41,9 @@ func (frontHandler) Index(c *gin.Context) {
 		query = query.Where("article.category_id = ?", req.CategoryId)
 	}
 
-	// tagId > 0 时按标签过滤：标签 ID 保存在 article.tag_ids JSON 数组中。
+	// tagId > 0 时按标签过滤：通过 article_tag 关联表 JOIN，可命中 (tag_id, article_id) 索引。
 	if req.TagId > 0 {
-		query = query.Where("JSON_CONTAINS(article.tag_ids, ?)", model.JSONContainsArg(int64(req.TagId)))
+		query = query.Joins("JOIN article_tag ON article_tag.article_id = article.id AND article_tag.tag_id = ?", req.TagId)
 	}
 
 	// 关键字模糊匹配标题，用 ? 占位符交给数据库驱动转义，避免 SQL 注入。
@@ -76,7 +76,7 @@ func (frontHandler) Index(c *gin.Context) {
 		return
 	}
 
-	// 按文章的 tag_ids 批量查询标签，避免逐篇查询造成的 N+1 问题。
+	// 按 article_tag 关联表批量查询标签，避免逐篇查询造成的 N+1 问题。
 	tagsByArticle, err := loadTagsByArticle(aList)
 	if err != nil {
 		log.Printf("批量查询文章标签失败: %v", err)

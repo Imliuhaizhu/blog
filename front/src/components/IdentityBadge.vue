@@ -1,20 +1,40 @@
 <script setup>
-defineProps({
-  identity: { type: String, default: "" },
+import { computed } from "vue";
+
+const props = defineProps({
+  identities: { type: Array, default: () => [] },
 });
+
+const items = computed(() =>
+  (Array.isArray(props.identities) ? props.identities : [])
+    .map((item) => String(item ?? "").trim())
+    .filter(Boolean)
+    .slice(0, 3)
+);
 </script>
 
 <template>
-  <span
-    v-if="identity"
-    class="identity-badge"
-    :title="`身份标识：${identity}`"
-  >
-    {{ identity }}
+  <span v-if="items.length" class="identity-badges">
+    <span
+      v-for="(item, idx) in items"
+      :key="`${item}-${idx}`"
+      class="identity-badge"
+      :title="`身份标识：${item}`"
+    >
+      {{ item }}
+    </span>
   </span>
 </template>
 
 <style scoped>
+.identity-badges {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  vertical-align: middle;
+}
+
 .identity-badge {
   display: inline-flex;
   align-items: center;
@@ -27,6 +47,5 @@ defineProps({
   font-weight: 600;
   line-height: 1.5;
   white-space: nowrap;
-  vertical-align: middle;
 }
 </style>

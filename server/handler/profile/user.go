@@ -127,8 +127,7 @@ func (frontHandler) UploadMyAvatar(c *gin.Context) {
 	url := "/uploads/avatars/" + filename
 
 	var user model.User
-	oldAvatar := ""
-	err = dao.Db.Select("id, avatar").Where("id = ?", info.UID).First(&user).Error
+	err = dao.Db.Select("id, avatar").First(&user, info.UID).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		helper.RemoveUploadFile(url)
 		helper.Error(c, 1, "用户不存在")
@@ -139,8 +138,8 @@ func (frontHandler) UploadMyAvatar(c *gin.Context) {
 		helper.Error(c, 1, "保存头像失败，请稍后重试")
 		return
 	}
-	oldAvatar = user.Avatar
-	if err := dao.Db.Model(&model.User{}).Where("id = ?", user.ID).
+	oldAvatar := user.Avatar
+	if err := dao.Db.Model(&model.User{}).Where("id = ?", info.UID).
 		UpdateColumns(map[string]any{"avatar": url, "updated_at": time.Now()}).Error; err != nil {
 		helper.RemoveUploadFile(url)
 		helper.Error(c, 1, "保存头像失败，请稍后重试")

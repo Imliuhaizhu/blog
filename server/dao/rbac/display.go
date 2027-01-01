@@ -7,26 +7,68 @@ import (
 	"strings"
 )
 
-// DisplayIdentity 描述用户对外展示的身份标识：
-// Custom 为管理员在后台手动覆盖的身份，Default 为跟随最高启用角色得到的默认身份，Final 为最终展示值。
-type DisplayIdentity struct {
-	Custom  string
-	Default string
-	Final   string
+// MaxDisplayIdentities 是对外展示身份标识的最大数量。
+const MaxDisplayIdentities = 3
+
+// DisplayIdentityItem 是一条展示身份配置：RoleID 大于 0 表示来源于角色，否则是自定义头衔。
+type DisplayIdentityItem struct {
+	RoleID int64
+	Name   string
 }
 
-// resolveDisplayIdentity 计算最终身份标识：管理员手动覆盖优先，其次取默认角色身份。
-func resolveDisplayIdentity(custom, defaultIdentity string) string {
-	custom = strings.TrimSpace(custom)
-	if custom != "" {
-		return custom
+// DisplayIdentity 描述用户对外展示的身份：
+// Selected 为用户显式配置且仍然有效的身份（按 sort 排序，角色来源取当前启用角色名）；
+// Default 为该用户全部启用角色（按 role.sort, role.id 排序），用于未选择时回退与本人选择候选；
+// Final 为最终对外展示的身份名称列表（最多 MaxDisplayIdentities 个）。
+type DisplayIdentity struct {
+	Selected []DisplayIdentityItem
+	Default  []DisplayIdentityItem
+	Final    []string
+}
+
+// DefaultNames 返回未显式选择时默认展示的角色名列表（最多 MaxDisplayIdentities 个）。
+func (d DisplayIdentity) DefaultNames() []string {
+	names := make([]string, 0, MaxDisplayIdentities)
+	for _, item := range d.Default {
+		if len(names) >= MaxDisplayIdentities {
+			break
+		}
+		if name := strings.TrimSpace(item.Name); name != "" {
+			names = append(names, name)
+		}
 	}
-	return strings.TrimSpace(defaultIdentity)
+	return names
+}
+
+// resolveDisplayIdentities 计算最终展示的身份名列表：
+// 用户显式选择的身份非空时按顺序使用，否则回退到默认启用角色列表；去重并截断到 MaxDisplayIdentities 个。
+func resolveDisplayIdentities(selected, defaultList []DisplayIdentityItem) []string {
+	source := selected
+	if len(source) == 0 {
+		source = defaultList
+	}
+	names := make([]string, 0, MaxDisplayIdentities)
+	seen := make(map[string]struct{}, MaxDisplayIdentities)
+	for _, item := range source {
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			continue
+		}
+		if _, ok := seen[name]; ok {
+			continue
+		}
+		seen[name] = struct{}{}
+		names = append(names, name)
+		if len(names) >= MaxDisplayIdentities {
+			break
+		}
+	}
+	return names
 }
 
 // LoadDisplayIdentities 批量计算一批用户对外展示的身份标识，避免列表页逐用户查询。
-// 管理员在 user.identity 填写的自定义身份优先；否则取排序最靠前的启用角色名称
-// （内置 admin 角色 sort=0 排在最前，默认显示“超级管理员”）；没有任何角色时返回空串。
+// 用户在 user_identity 中显式选择的身份优先；未选择时回退为全部启用角色名按 role.sort, role.id 排序取前 3 个；
+// 角色来源的身份会过滤已停用或已收回的角色，展示文本取当前角色名。
 // 查询失败只记录日志并返回已解析的部分，不阻断主流程。
 func LoadDisplayIdentities(uids []int64) map[int64]DisplayIdentity {
 	result := make(map[int64]DisplayIdentity, len(uids))
@@ -41,99 +83,94 @@ func LoadDisplayIdentities(uids []int64) map[int64]DisplayIdentity {
 		}
 		seen[uid] = struct{}{}
 		ids = append(ids, uid)
-		result[uid] = DisplayIdentity{}
+		result[uid] = DisplayIdentity{
+			Selected: make([]DisplayIdentityItem, 0),
+			Default:  make([]DisplayIdentityItem, 0),
+			Final:    make([]string, 0),
+		}
 	}
 	if len(ids) == 0 {
 		return result
 	}
 
-	var userRows []struct {
-		ID       int64
-		Identity string
-		RoleIDs  string
+	// 1. 查询用户显式选择的展示身份配置（角色引用或自定义头衔）
+	var identityRows []struct {
+		ID       uint64
+		UserID   int64
+		RoleID   *int64
+		Identity *string
+		Sort     int32
 	}
-	if err := dao.Db.Model(&model.User{}).
-		Select("id, `identity`, role_ids").
-		Where("id IN ?", ids).
-		Find(&userRows).Error; err != nil {
-		log.Printf("查询用户自定义身份标识失败: %v", err)
+	if err := dao.Db.Model(&model.UserIdentity{}).
+		Select("id, user_id, role_id, `identity`, sort").
+		Where("user_id IN ?", ids).
+		Order("user_id ASC, sort ASC, id ASC").
+		Find(&identityRows).Error; err != nil {
+		log.Printf("查询用户展示身份配置失败: %v", err)
 		return result
 	}
 
-	roleIDsByUser := make(map[int64][]int64, len(userRows))
-	allRoleIDs := make([]int64, 0)
-	roleSeen := make(map[int64]struct{})
-	for _, row := range userRows {
-		item := result[row.ID]
-		item.Custom = strings.TrimSpace(row.Identity)
-		result[row.ID] = item
-		roleIDs := model.ParseInt64JSON(row.RoleIDs)
-		roleIDsByUser[row.ID] = roleIDs
-		for _, roleID := range roleIDs {
-			if _, ok := roleSeen[roleID]; ok {
+	// 2. 查询用户拥有的启用角色（按角色排序值），用于默认回退展示与角色身份解析
+	var roleRows []struct {
+		UserID int64
+		RoleID int64
+		Name   string
+	}
+	if err := dao.Db.Table(model.TableNameUserRole+" AS ur").
+		Select("ur.user_id, r.id AS role_id, r.name").
+		Joins("JOIN `role` AS r ON r.id = ur.role_id").
+		Where("ur.user_id IN ? AND r.status = ?", ids, model.RoleStatusEnabled).
+		Order("ur.user_id ASC, r.sort ASC, r.id ASC").
+		Scan(&roleRows).Error; err != nil {
+		log.Printf("查询用户启用角色失败: %v", err)
+		return result
+	}
+	roleNameByUser := make(map[int64]map[int64]string, len(ids))
+	for _, row := range roleRows {
+		name := strings.TrimSpace(row.Name)
+		item := result[row.UserID]
+		if name == "" {
+			continue
+		}
+		item.Default = append(item.Default, DisplayIdentityItem{RoleID: row.RoleID, Name: name})
+		result[row.UserID] = item
+		if roleNameByUser[row.UserID] == nil {
+			roleNameByUser[row.UserID] = make(map[int64]string)
+		}
+		roleNameByUser[row.UserID][row.RoleID] = name
+	}
+
+	// 3. 组装显式选择列表：角色来源只保留仍然启用且属于该用户的角色，自定义头衔去空白保留
+	for _, row := range identityRows {
+		item, ok := result[row.UserID]
+		if !ok {
+			continue
+		}
+		if row.RoleID != nil {
+			name, valid := roleNameByUser[row.UserID][*row.RoleID]
+			if !valid {
 				continue
 			}
-			roleSeen[roleID] = struct{}{}
-			allRoleIDs = append(allRoleIDs, roleID)
+			item.Selected = append(item.Selected, DisplayIdentityItem{RoleID: *row.RoleID, Name: name})
+		} else if row.Identity != nil {
+			name := strings.TrimSpace(*row.Identity)
+			if name == "" {
+				continue
+			}
+			item.Selected = append(item.Selected, DisplayIdentityItem{Name: name})
 		}
+		result[row.UserID] = item
 	}
 
-	if len(allRoleIDs) > 0 {
-		var roleRows []struct {
-			ID   int64
-			Name string
-			Sort int32
-		}
-		if err := dao.Db.Model(&model.Role{}).
-			Select("id, name, sort").
-			Where("id IN ? AND status = ?", allRoleIDs, model.RoleStatusEnabled).
-			Find(&roleRows).Error; err != nil {
-			log.Printf("查询用户默认身份角色失败: %v", err)
-		} else {
-			rolesByID := make(map[int64]struct {
-				Name string
-				Sort int32
-			}, len(roleRows))
-			for _, role := range roleRows {
-				rolesByID[role.ID] = struct {
-					Name string
-					Sort int32
-				}{Name: role.Name, Sort: role.Sort}
-			}
-			for uid, roleIDs := range roleIDsByUser {
-				var bestName string
-				var bestSort int32
-				var bestID int64
-				found := false
-				for _, roleID := range roleIDs {
-					role, ok := rolesByID[roleID]
-					if !ok {
-						continue
-					}
-					if !found || role.Sort < bestSort || (role.Sort == bestSort && roleID < bestID) {
-						bestName = role.Name
-						bestSort = role.Sort
-						bestID = roleID
-						found = true
-					}
-				}
-				if found {
-					item := result[uid]
-					item.Default = strings.TrimSpace(bestName)
-					result[uid] = item
-				}
-			}
-		}
-	}
-
+	// 4. 计算最终展示列表：显式选择优先，否则回退默认启用角色
 	for uid, item := range result {
-		item.Final = resolveDisplayIdentity(item.Custom, item.Default)
+		item.Final = resolveDisplayIdentities(item.Selected, item.Default)
 		result[uid] = item
 	}
 	return result
 }
 
-// LoadDisplayIdentity 返回单个用户对外展示的身份标识，没有身份时返回空串。
-func LoadDisplayIdentity(uid int64) string {
+// LoadDisplayIdentity 返回单个用户最终对外展示的身份标识列表，没有身份时返回空切片。
+func LoadDisplayIdentity(uid int64) []string {
 	return LoadDisplayIdentities([]int64{uid})[uid].Final
 }

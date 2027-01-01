@@ -3,6 +3,7 @@ package comment
 import (
 	api "blog/api/comment"
 	"blog/dao"
+	"blog/dao/auth"
 	"blog/dao/model"
 	"blog/helper"
 	"errors"
@@ -198,21 +199,34 @@ func (adminHandler) UpdateStatus(c *gin.Context) {
 		"ai_status":      model.CommentAIStatusReviewed,
 		"ai_reviewed_at": time.Now(),
 	}
+	decision := model.CommentReviewDecisionPublished
+	defaultReason := manualReviewReason + "：通过"
+	if req.Status == model.CommentStatusRejected {
+		decision = model.CommentReviewDecisionRejected
+		defaultReason = manualReviewReason + "：驳回"
+	}
+	reasonForLog := strings.TrimSpace(comment.AIReason)
 	if customReason != "" {
 		// 管理员在审核弹窗中编辑了理由，以管理员填写的内容为准。
 		updates["ai_reason"] = customReason
-	} else if strings.TrimSpace(comment.AIReason) == "" {
+		reasonForLog = customReason
+	} else if reasonForLog == "" {
 		// 没有自定义理由且原评论没有理由时，补充默认人工审核说明；原理由非空则沿用上一次理由。
-		if req.Status == model.CommentStatusPublished {
-			updates["ai_reason"] = manualReviewReason + "：通过"
-		} else {
-			updates["ai_reason"] = manualReviewReason + "：驳回"
-		}
+		updates["ai_reason"] = defaultReason
+		reasonForLog = defaultReason
 	}
 	if err := dao.Db.Model(&model.Comment{}).Where("id = ?", id).Updates(updates).Error; err != nil {
 		helper.Error(c, 1, "更新评论状态失败")
 		return
 	}
+	recordReviewLog(model.CommentReviewLog{
+		CommentID:    id,
+		Source:       model.CommentReviewSourceManual,
+		ReviewerID:   reviewerIDOf(c),
+		Decision:     decision,
+		ResultStatus: model.CommentAIStatusReviewed,
+		Reason:       reasonForLog,
+	})
 	msg := "评论已通过"
 	if req.Status == model.CommentStatusRejected {
 		msg = "评论已驳回"
@@ -368,6 +382,25 @@ func (adminHandler) Batch(c *gin.Context) {
 			helper.Error(c, 1, "评论不存在")
 			return
 		}
+		decision := model.CommentReviewDecisionPublished
+		if status == model.CommentStatusRejected {
+			decision = model.CommentReviewDecisionRejected
+		}
+		logReason := customReason
+		if logReason == "" {
+			logReason = defaultReason
+		}
+		reviewerID := reviewerIDOf(c)
+		for _, id := range ids {
+			recordReviewLog(model.CommentReviewLog{
+				CommentID:    id,
+				Source:       model.CommentReviewSourceManual,
+				ReviewerID:   reviewerID,
+				Decision:     decision,
+				ResultStatus: model.CommentAIStatusReviewed,
+				Reason:       logReason,
+			})
+		}
 		helper.Success(c, api.AdminCommentBatchResp{Count: result.RowsAffected, Status: status}, fmt.Sprintf("%s %d 条评论", msg, result.RowsAffected))
 	default:
 		helper.Error(c, 1, "批量操作类型不合法")
@@ -416,7 +449,25 @@ func (adminHandler) ReReview(c *gin.Context) {
 		helper.Error(c, 1, "转入人工审阅失败")
 		return
 	}
+	recordReviewLog(model.CommentReviewLog{
+		CommentID:    id,
+		Source:       model.CommentReviewSourceManual,
+		ReviewerID:   reviewerIDOf(c),
+		Decision:     model.CommentReviewDecisionReReview,
+		ResultStatus: model.CommentAIStatusDoubtful,
+		Reason:       "管理员转入人工审阅，等待人工复核",
+	})
 	helper.Success(c, api.AdminCommentReReviewResp{ID: id}, "已转入人工审阅")
+}
+
+// reviewerIDOf 取出当前后台操作的管理员 ID，用于写入审核日志；取不到时返回 nil。
+func reviewerIDOf(c *gin.Context) *int64 {
+	info, ok := auth.Get(c)
+	if !ok || info.UID <= 0 {
+		return nil
+	}
+	uid := info.UID
+	return &uid
 }
 
 // Delete 管理员删除任意一条评论。

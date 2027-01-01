@@ -34,34 +34,35 @@ func (frontHandler) ToggleLike(c *gin.Context) {
 
 	id := req.ArticleID
 	liked := false
-	likeCount := int32(0)
+	likeCount := int64(0)
 
-	// 在事务中锁定文章行后读改写 liked_user_ids JSON，避免并发点赞互相覆盖。
+	// 点赞记录按 (article_id, user_id) 唯一存储：先删表示取消，删不到再插表示点赞，
+	// 不再需要锁文章行改写 JSON，并发点赞互不影响。
 	err = dao.Db.Transaction(func(tx *gorm.DB) error {
 		var article model.Article
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id, liked_user_ids").
+		if err := tx.Select("id").
 			Where("id = ? AND status = ?", id, model.ArticleStatusPublished).
 			First(&article).Error; err != nil {
 			return err
 		}
-		userIDs := article.LikedUserIDList()
-		next := make([]int64, 0, len(userIDs)+1)
-		for _, uid := range userIDs {
-			if uid == info.UID {
-				liked = false
-				continue
+
+		result := tx.Where("article_id = ? AND user_id = ?", id, info.UID).
+			Delete(&model.ArticleLike{})
+		if result.Error != nil {
+			return result.Error
+		}
+		if result.RowsAffected == 0 {
+			// 联合主键 + 冲突忽略兜底：并发重复点赞也只会留下一条记录。
+			if err := tx.Clauses(clause.OnConflict{DoNothing: true}).
+				Create(&model.ArticleLike{ArticleID: id, UserID: info.UID}).Error; err != nil {
+				return err
 			}
-			next = append(next, uid)
-		}
-		if !model.ContainsInt64(userIDs, info.UID) {
 			liked = true
-			next = append(next, info.UID)
 		}
-		likeCount = int32(len(next))
-		return tx.Model(&model.Article{}).
-			Where("id = ?", id).
-			UpdateColumn("liked_user_ids", model.EncodeInt64JSON(next)).Error
+
+		return tx.Model(&model.ArticleLike{}).
+			Where("article_id = ?", id).
+			Count(&likeCount).Error
 	})
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -76,5 +77,5 @@ func (frontHandler) ToggleLike(c *gin.Context) {
 	if !liked {
 		msg = "已取消点赞"
 	}
-	helper.Success(c, api.ToggleLikeResp{Liked: liked, LikeCount: likeCount}, msg)
+	helper.Success(c, api.ToggleLikeResp{Liked: liked, LikeCount: int32(likeCount)}, msg)
 }

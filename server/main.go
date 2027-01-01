@@ -52,6 +52,14 @@ func main() {
 		&model.Role{},
 		&model.Permission{},
 		&model.AuditLog{},
+		&model.ArticleTag{},
+		&model.ArticleLike{},
+		&model.ChatReport{},
+		&model.CommentReviewLog{},
+		&model.UserRole{},
+		&model.UserPinnedArticle{},
+		&model.UserIdentity{},
+		&model.UserAuthState{},
 	); err != nil {
 		panic(err)
 	}

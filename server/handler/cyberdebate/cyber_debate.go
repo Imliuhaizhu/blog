@@ -193,13 +193,6 @@ func (handler) StartCyberDebate(c *gin.Context) {
 		helper.Error(c, 1, "辩题或立场包含违规内容，无法开赛")
 		return
 	}
-	if settings.RequireRealName {
-		user, err := chat.LoadUserState(info.UID)
-		if err != nil || user.RealNameStatus != 1 {
-			helper.Error(c, http.StatusForbidden, "请先完成实名认证后再开始比赛")
-			return
-		}
-	}
 	if err := DefaultService().Start(d); err != nil {
 		switch {
 		case errors.Is(err, ErrAlreadyRunning):

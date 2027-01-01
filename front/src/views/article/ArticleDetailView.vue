@@ -567,7 +567,7 @@ onBeforeUnmount(() => {
               <div class="comment-body">
                 <div class="comment-meta">
                   <span class="comment-nickname">{{ comment.nickname }}</span>
-                  <IdentityBadge :identity="comment.identity" />
+                  <IdentityBadge :identities="comment.identities" />
                   <span v-if="comment.pending" class="comment-pending-tag">
                     AI 审阅中
                   </span>

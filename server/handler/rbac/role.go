@@ -33,17 +33,21 @@ func (handler) ListRoles(c *gin.Context) {
 		return
 	}
 
-	// 2. 统计每个角色绑定了多少个用户：扫一遍用户 role_ids JSON 列表。
-	var users []model.User
-	if err := dao.Db.Model(&model.User{}).Select("role_ids").Find(&users).Error; err != nil {
+	// 2. 统计每个角色绑定了多少个用户：user_role 关联表按 role_id 分组计数。
+	var countRows []struct {
+		RoleID    int64
+		UserCount int64
+	}
+	if err := dao.Db.Model(&model.UserRole{}).
+		Select("role_id, COUNT(*) AS user_count").
+		Group("role_id").
+		Scan(&countRows).Error; err != nil {
 		helper.Error(c, 1, "获取角色列表失败")
 		return
 	}
-	userCounts := make(map[int64]int64)
-	for _, user := range users {
-		for _, roleID := range user.RoleIDList() {
-			userCounts[roleID]++
-		}
+	userCounts := make(map[int64]int64, len(countRows))
+	for _, row := range countRows {
+		userCounts[row.RoleID] = row.UserCount
 	}
 
 	// 3. 把角色模型 + 统计拼成接口响应列表，权限数直接取角色行内 permission_ids 长度。
@@ -291,8 +295,8 @@ func (handler) DeleteRole(c *gin.Context) {
 	}
 	// 4. 还有用户绑定时不允许删除，提示剩余数量
 	var bound int64
-	if err := dao.Db.Model(&model.User{}).
-		Where("JSON_CONTAINS(role_ids, ?)", model.JSONContainsArg(role.ID)).
+	if err := dao.Db.Model(&model.UserRole{}).
+		Where("role_id = ?", role.ID).
 		Count(&bound).Error; err != nil {
 		helper.Error(c, 1, "删除角色失败，请稍后重试")
 		return

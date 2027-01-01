@@ -58,13 +58,12 @@ func (handler) GetMessages(c *gin.Context) {
 			ID:              msg.ID,
 			UserID:          msg.UserID,
 			Username:        msg.Username,
-			Identity:        msg.Identity,
+			Identities:      msg.Identities,
 			Avatar:          msg.Avatar,
 			Content:         msg.Content,
 			ReplyToID:       msg.ReplyToID,
 			ReplyToUsername: msg.ReplyToUsername,
 			ReplyToContent:  msg.ReplyToContent,
-			IPRegion:        msg.IPRegion,
 			CreatedAt:       msg.CreatedAt.Format(time.RFC3339),
 		})
 	}
@@ -92,15 +91,13 @@ func (handler) GetMe(c *gin.Context) {
 		return
 	}
 	helper.Success(c, api.GetMeResp{
-		ID:              user.ID,
-		Nickname:        user.Nickname,
-		Identity:        user.Identity,
-		Role:            user.Role,
-		RealNameStatus:  user.RealNameStatus,
-		MutedUntil:      user.MutedUntil,
-		BannedForever:   user.BannedForever,
-		BannedUntil:     user.BannedUntil,
-		RequireRealName: LoadSettings().RequireRealName,
+		ID:            user.ID,
+		Nickname:      user.Nickname,
+		Identities:    user.Identities,
+		Role:          user.Role,
+		MutedUntil:    user.MutedUntil,
+		BannedForever: user.BannedForever,
+		BannedUntil:   user.BannedUntil,
 	}, "ok")
 }
 

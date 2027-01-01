@@ -117,35 +117,57 @@ func (w *commentReviewWorker) process(ctx context.Context, commentID int64) {
 	// 本地确定性规则预检：命中链接、联系方式、敏感词、恶意代码、刷屏等直接转人工复核，
 	// 不调用 AI，避免提示词注入绕过审核并节省 token。
 	if hit, reason := PrecheckComment(comment.Content); hit {
+		reason = truncateRunes(reason, 480)
+		now := time.Now()
 		updates := map[string]any{
 			"ai_status":      model.CommentAIStatusDoubtful,
-			"ai_reason":      truncateRunes(reason, 480),
-			"ai_reviewed_at": time.Now(),
+			"ai_reason":      reason,
+			"ai_reviewed_at": now,
 		}
 		if err := dao.Db.Model(&model.Comment{}).
 			Where("id = ? AND status = ? AND ai_status = ?", commentID, model.CommentStatusPending, model.CommentAIStatusPending).
 			Updates(updates).Error; err != nil {
 			log.Printf("保存规则预检结果失败 comment_id=%d: %v", commentID, err)
+			return
 		}
+		recordReviewLog(model.CommentReviewLog{
+			CommentID:    commentID,
+			Source:       model.CommentReviewSourceRule,
+			Decision:     model.CommentReviewDecisionDoubt,
+			ResultStatus: model.CommentAIStatusDoubtful,
+			Reason:       reason,
+			CreatedAt:    now,
+		})
 		return
 	}
 
-	// 全局 AI 审阅额度（近 24 小时调用次数上限）：超限后不再调用模型，直接转人工审核。
-	// 只统计真正调用过模型的评论（成功或带失败原因），规则预检不占额度。
+	// 全局 AI 审阅额度（近 24 小时调用次数上限）：按审核日志统计真正发起的 AI 调用次数，
+	// 超限后不再调用模型，直接转人工审核。
 	var recentCalls int64
-	if err := dao.Db.Model(&model.Comment{}).
-		Where("ai_reviewed_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR) AND (ai_success = ? OR ai_error <> '')", true).
+	if err := dao.Db.Model(&model.CommentReviewLog{}).
+		Where("created_at >= DATE_SUB(NOW(), INTERVAL 24 HOUR) AND source = ?", model.CommentReviewSourceAI).
 		Count(&recentCalls).Error; err == nil && recentCalls >= int64(settings.DailyMaxReviews) {
+		reason := fmt.Sprintf("已达每日 AI 审阅额度（%d 次/24小时），请人工审核", settings.DailyMaxReviews)
+		now := time.Now()
 		updates := map[string]any{
 			"ai_status":      model.CommentAIStatusFailed,
-			"ai_reason":      fmt.Sprintf("已达每日 AI 审阅额度（%d 次/24小时），请人工审核", settings.DailyMaxReviews),
-			"ai_reviewed_at": time.Now(),
+			"ai_reason":      reason,
+			"ai_reviewed_at": now,
 		}
 		if updateErr := dao.Db.Model(&model.Comment{}).
 			Where("id = ? AND status = ? AND ai_status = ?", commentID, model.CommentStatusPending, model.CommentAIStatusPending).
 			Updates(updates).Error; updateErr != nil {
 			log.Printf("保存审阅额度限制状态失败 comment_id=%d: %v", commentID, updateErr)
+			return
 		}
+		recordReviewLog(model.CommentReviewLog{
+			CommentID:    commentID,
+			Source:       model.CommentReviewSourceQuota,
+			Decision:     model.CommentReviewDecisionFailed,
+			ResultStatus: model.CommentAIStatusFailed,
+			Reason:       reason,
+			CreatedAt:    now,
+		})
 		return
 	}
 
@@ -157,11 +179,11 @@ func (w *commentReviewWorker) process(ctx context.Context, commentID int64) {
 	now := time.Now()
 
 	if err != nil {
-		recordReviewLog(commentID, settings.DeepSeek.Model, false, latency, 0, 0, err.Error())
 		// 审阅失败：status 保持待审，ai_status=3，ai_reason 记录失败原因，等待人工处理或重新审阅。
+		reason := truncateRunes("AI 审阅失败："+err.Error(), 480)
 		updates := map[string]any{
 			"ai_status":      model.CommentAIStatusFailed,
-			"ai_reason":      truncateRunes("AI 审阅失败："+err.Error(), 480),
+			"ai_reason":      reason,
 			"ai_reviewed_at": now,
 		}
 		if updateErr := dao.Db.Model(&model.Comment{}).
@@ -169,14 +191,28 @@ func (w *commentReviewWorker) process(ctx context.Context, commentID int64) {
 			Updates(updates).Error; updateErr != nil {
 			log.Printf("保存评论审阅失败状态出错 comment_id=%d: %v", commentID, updateErr)
 		}
+		recordReviewLog(model.CommentReviewLog{
+			CommentID:    commentID,
+			Source:       model.CommentReviewSourceAI,
+			Model:        settings.DeepSeek.Model,
+			Decision:     model.CommentReviewDecisionFailed,
+			ResultStatus: model.CommentAIStatusFailed,
+			Reason:       reason,
+			Success:      false,
+			Error:        truncateRunes(err.Error(), 500),
+			LatencyMs:    int32(latency.Milliseconds()),
+			CreatedAt:    now,
+		})
 		return
 	}
 
 	updates := map[string]any{"ai_reviewed_at": now}
+	decision := model.CommentReviewDecisionPass
+	resultStatus := model.CommentAIStatusReviewed
+	reason := result.Reason
 	switch result.Decision {
 	case DecisionPass:
 		// 审阅通过：直接发布，同时保留通过理由便于后续追溯。
-		reason := result.Reason
 		if reason == "" {
 			reason = "AI 审阅通过，未发现明显风险"
 		}
@@ -187,11 +223,14 @@ func (w *commentReviewWorker) process(ctx context.Context, commentID int64) {
 		// 审阅存疑：保持待审，交给后台人工复核。
 		updates["ai_status"] = model.CommentAIStatusDoubtful
 		updates["ai_reason"] = truncateRunes(result.Reason, 480)
+		decision = model.CommentReviewDecisionDoubt
+		resultStatus = model.CommentAIStatusDoubtful
 	case DecisionReject:
 		// 审阅驳回：直接标记驳回并记录理由。
 		updates["status"] = model.CommentStatusRejected
 		updates["ai_status"] = model.CommentAIStatusReviewed
 		updates["ai_reason"] = truncateRunes(result.Reason, 480)
+		decision = model.CommentReviewDecisionReject
 	}
 
 	// 只更新仍处于待审、待审阅状态的评论，避免覆盖管理员期间的人工决定。
@@ -201,20 +240,28 @@ func (w *commentReviewWorker) process(ctx context.Context, commentID int64) {
 		log.Printf("保存评论审阅结果失败 comment_id=%d: %v", commentID, err)
 		return
 	}
-	recordReviewLog(commentID, result.Model, true, latency, result.PromptTokens, result.CompletionTokens, "")
+	recordReviewLog(model.CommentReviewLog{
+		CommentID:        commentID,
+		Source:           model.CommentReviewSourceAI,
+		Model:            result.Model,
+		Decision:         decision,
+		ResultStatus:     resultStatus,
+		Reason:           truncateRunes(reason, 480),
+		Success:          true,
+		LatencyMs:        int32(latency.Milliseconds()),
+		PromptTokens:     result.PromptTokens,
+		CompletionTokens: result.CompletionTokens,
+		CreatedAt:        now,
+	})
 }
 
-func recordReviewLog(commentID int64, modelName string, success bool, latency time.Duration, promptTokens, completionTokens int32, errMsg string) {
-	updates := map[string]any{
-		"ai_model":             modelName,
-		"ai_success":           success,
-		"ai_latency_ms":        int32(latency.Milliseconds()),
-		"ai_prompt_tokens":     promptTokens,
-		"ai_completion_tokens": completionTokens,
-		"ai_error":             truncateRunes(errMsg, 500),
+// recordReviewLog 写入一条评论审核日志，失败只记日志，不影响主流程。
+func recordReviewLog(entry model.CommentReviewLog) {
+	if entry.CreatedAt.IsZero() {
+		entry.CreatedAt = time.Now()
 	}
-	if err := dao.Db.Model(&model.Comment{}).Where("id = ?", commentID).Updates(updates).Error; err != nil {
-		log.Printf("写入评论 AI 审阅记录失败 comment_id=%d: %v", commentID, err)
+	if err := dao.Db.Create(&entry).Error; err != nil {
+		log.Printf("写入评论审核日志失败 comment_id=%d: %v", entry.CommentID, err)
 	}
 }
 

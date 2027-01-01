@@ -116,7 +116,7 @@ func (frontHandler) GetComments(c *gin.Context) {
 	// 评论本身只存 user_id，展示需要的昵称和头像通过关联查询补全。
 	list := make([]api.CommentItem, 0)
 	if err := dao.Db.Table(model.TableNameComment+" AS c").
-		Select("c.id, c.article_id, c.user_id, c.content, c.created_at, u.nickname, COALESCE(u.avatar, '') AS avatar").
+		Select("c.id, c.article_id, c.user_id, c.content, c.created_at, u.nickname, u.avatar").
 		Joins("JOIN `user` AS u ON u.id = c.user_id").
 		Where("c.article_id = ? AND c.status = ?", req.ArticleId, model.CommentStatusPublished).
 		Order("c.id DESC").
@@ -135,7 +135,7 @@ func (frontHandler) GetComments(c *gin.Context) {
 		}
 		identities := rbac.LoadDisplayIdentities(userIDs)
 		for i := range list {
-			list[i].Identity = identities[list[i].UserID].Final
+			list[i].Identities = identities[list[i].UserID].Final
 		}
 	}
 

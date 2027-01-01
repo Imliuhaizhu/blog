@@ -117,7 +117,12 @@ func (adminHandler) Index(c *gin.Context) {
 		helper.Error(c, 1, "获取文章列表失败，请稍后重试")
 		return
 	}
-	likeCounts := loadLikeCounts(list)
+	likeCounts, err := loadLikeCounts(list)
+	if err != nil {
+		log.Printf("查询文章点赞数失败: %v", err)
+		helper.Error(c, 1, "获取文章列表失败，请稍后重试")
+		return
+	}
 	items := make([]api.ArticleItem, 0, len(list))
 	for _, item := range list {
 		items = append(items, articleItemFromModel(item, authors[item.UserID], likeCounts[item.ID]))
@@ -303,7 +308,7 @@ func currentUser(c *gin.Context) (model.User, error) {
 	return u, nil
 }
 
-// normalizeTagIDs 过滤非法 ID 并去重，返回用于保存到 article.tag_ids 的标签 ID 列表。
+// normalizeTagIDs 过滤非法 ID 并去重，返回用于写入 article_tag 关联表的标签 ID 列表。
 func normalizeTagIDs(tagIDs []int64) []int64 {
 	seen := make(map[int64]struct{}, len(tagIDs))
 	result := make([]int64, 0, len(tagIDs))
@@ -318,6 +323,21 @@ func normalizeTagIDs(tagIDs []int64) []int64 {
 		result = append(result, tagID)
 	}
 	return result
+}
+
+// replaceArticleTags 在事务内重写一篇文章的标签关联：先清空旧关联，再批量插入新关联。
+func replaceArticleTags(tx *gorm.DB, articleID int64, tagIDs []int64) error {
+	if err := tx.Where("article_id = ?", articleID).Delete(&model.ArticleTag{}).Error; err != nil {
+		return err
+	}
+	if len(tagIDs) == 0 {
+		return nil
+	}
+	rows := make([]model.ArticleTag, 0, len(tagIDs))
+	for _, tagID := range tagIDs {
+		rows = append(rows, model.ArticleTag{ArticleID: articleID, TagID: tagID})
+	}
+	return tx.Create(&rows).Error
 }
 
 // Create 新增一篇文章。
@@ -372,11 +392,17 @@ func (adminHandler) Create(c *gin.Context) {
 		//   - CreatedAt 有 DEFAULT CURRENT_TIMESTAMP；
 		//   - ViewCount 有 DEFAULT 0。
 		// GORM 遇到带 default 标签的零值字段会省略该列，让数据库默认值生效。
-		TagIDs:       model.EncodeInt64JSON(normalizeTagIDs(req.TagIDs)),
-		LikedUserIDs: "[]",
 	}
+	tagIDs := normalizeTagIDs(req.TagIDs)
 
-	if err := dao.Db.Create(&article).Error; err != nil {
+	// 文章主体和 article_tag 标签关联在同一事务里写入，保证要么都成功、要么都失败。
+	err = dao.Db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&article).Error; err != nil {
+			return err
+		}
+		return replaceArticleTags(tx, article.ID, tagIDs)
+	})
+	if err != nil {
 		log.Printf("新增文章失败: %v", err)
 		helper.Error(c, 1, "新增文章失败，请稍后重试")
 		return
@@ -414,8 +440,13 @@ func (adminHandler) Edit(c *gin.Context) {
 		return
 	}
 
-	// 标签 ID 直接从文章行的 tag_ids JSON 解析，保证前端拿到的是 [] 而不是 null。
-	tagIDs := article.TagIDList()
+	// 标签来自 article_tag 关联表，保证前端拿到的是 [] 而不是 null。
+	tagIDs, err := loadTagIDsByArticle(id)
+	if err != nil {
+		log.Printf("查询文章标签失败 article_id=%d: %v", id, err)
+		helper.Error(c, 1, "获取文章失败，请稍后重试")
+		return
+	}
 
 	// 转成专门的响应结构体，把标签 ID 合并进来，
 	// 前端编辑表单一次请求就能填好所有字段。
@@ -481,17 +512,16 @@ func (adminHandler) Update(c *gin.Context) {
 		//   1. 白名单：只有列出的字段会被写，客户端无法篡改 user_id/view_count；
 		//   2. map 里的零值也会被写入，而 struct Updates 会忽略零值字段；
 		//   3. 不会像 Save 那样整行覆盖，避免把并发时的浏览量等字段写旧。
-		// 分类直接写 article.category_id；标签是关系表，单独覆盖。
 		if err := tx.Model(&model.Article{}).Where("id = ?", id).Updates(map[string]any{
 			"title":       req.Title,
 			"content":     req.Content,
 			"category_id": req.CategoryID,
 			"status":      status,
-			"tag_ids":     model.EncodeInt64JSON(normalizeTagIDs(req.TagIDs)),
 		}).Error; err != nil {
 			return err
 		}
-		return nil
+		// 标签关系单独覆盖：先删旧关联，再插入新关联。
+		return replaceArticleTags(tx, id, normalizeTagIDs(req.TagIDs))
 	})
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -567,8 +597,14 @@ func (adminHandler) Delete(c *gin.Context) {
 		}
 		deletedContent = article.Content
 
-		// 先删评论子表，再删主表（标签与点赞都保存在文章行内 JSON 中，随行删除）。
+		// 先删评论子表，再删主表（article_tag、article_like 也都是子表，需手动清理）。
 		if err := tx.Where("article_id = ?", id).Delete(&model.Comment{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("article_id = ?", id).Delete(&model.ArticleTag{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("article_id = ?", id).Delete(&model.ArticleLike{}).Error; err != nil {
 			return err
 		}
 

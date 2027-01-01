@@ -24,7 +24,7 @@ func (frontHandler) GetPinnedArticles(c *gin.Context) {
 	}
 
 	articles := make([]model.Article, 0, len(ids))
-	if err := dao.Db.Select("id, user_id, title, category_id, content, created_at, view_count, tag_ids").
+	if err := dao.Db.Select("id, user_id, title, category_id, content, created_at, view_count").
 		Where("id IN ? AND status = ?", ids, model.ArticleStatusPublished).
 		Find(&articles).Error; err != nil {
 		helper.Error(c, 1, "获取置顶文章失败")
@@ -94,7 +94,7 @@ func (frontHandler) GetPinnedArticles(c *gin.Context) {
 	helper.Success(c, api.PinnedArticlesResp{List: list}, "获取置顶文章成功")
 }
 
-// loadPinnedArticleIDs 读取站点管理员个人资料里保存的置顶文章 ID 顺序。
+// loadPinnedArticleIDs 读取站点管理员在 user_pinned_article 中保存的置顶文章 ID 顺序。
 func loadPinnedArticleIDs() []int64 {
 	var adminRole model.Role
 	if err := dao.Db.Select("id").
@@ -103,16 +103,26 @@ func loadPinnedArticleIDs() []int64 {
 		return nil
 	}
 
-	var user model.User
-	err := dao.Db.Model(&model.User{}).
-		Select("id, pinned_articles").
-		Where("JSON_CONTAINS(role_ids, ?)", model.JSONContainsArg(adminRole.ID)).
-		Order("id asc").
-		First(&user).Error
-	if err != nil {
+	var owner struct {
+		UserID int64 `gorm:"column:user_id"`
+	}
+	if err := dao.Db.Table(model.TableNameUserRole).
+		Select("user_id").
+		Where("role_id = ?", adminRole.ID).
+		Order("user_id ASC").
+		Limit(1).
+		Scan(&owner).Error; err != nil || owner.UserID == 0 {
 		return nil
 	}
-	return model.ParseInt64JSON(user.PinnedArticles)
+
+	ids := make([]int64, 0)
+	if err := dao.Db.Model(&model.UserPinnedArticle{}).
+		Where("user_id = ?", owner.UserID).
+		Order("sort ASC, article_id ASC").
+		Pluck("article_id", &ids).Error; err != nil {
+		return nil
+	}
+	return ids
 }
 
 // buildArticleSummary 合并正文中的换行和连续空白，并按字符数截断生成摘要。

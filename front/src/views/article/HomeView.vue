@@ -311,8 +311,8 @@ onMounted(() => {
         <div class="profile-name-row">
           <h2 class="profile-name">{{ account.profile?.nickname || siteConfig.title }}</h2>
           <IdentityBadge
-            v-if="account.profile?.identity"
-            :identity="account.profile.identity"
+            v-if="account.profile?.identities?.length"
+            :identities="account.profile.identities"
           />
         </div>
         <p v-if="account.profile?.signature" class="profile-bio">

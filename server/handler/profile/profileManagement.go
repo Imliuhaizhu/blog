@@ -20,6 +20,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // GetProfile 获取当前登录管理员的个人信息。
@@ -32,7 +33,8 @@ func (adminHandler) GetProfile(c *gin.Context) {
 	}
 
 	var user model.User
-	if err := dao.Db.First(&user, info.UID).Error; err != nil {
+	if err := dao.Db.Select("id, nickname, email, avatar, signature, address, education, work_experience, "+
+		"social_accounts, tech_fields, hobbies").First(&user, info.UID).Error; err != nil {
 		helper.Error(c, 1, "用户不存在")
 		return
 	}
@@ -60,10 +62,9 @@ func (adminHandler) GetMyArticles(c *gin.Context) {
 		CreatedAt  time.Time
 		ViewCount  int32
 		CategoryID int64
-		TagIDsRaw  string `gorm:"column:tag_ids"`
 	}
 	if err := dao.Db.Table(model.TableNameArticle).
-		Select("id, title, created_at, view_count, category_id, tag_ids").
+		Select("id, title, created_at, view_count, category_id").
 		Where("user_id = ? AND status = ?", info.UID, model.ArticleStatusPublished).
 		Order("id desc").
 		Limit(200).
@@ -71,18 +72,54 @@ func (adminHandler) GetMyArticles(c *gin.Context) {
 		helper.Error(c, 1, "获取我的文章失败")
 		return
 	}
+	articleIDs := make([]int64, 0, len(rows))
+	for _, row := range rows {
+		articleIDs = append(articleIDs, row.ID)
+	}
+	tagIDsByArticle, err := loadArticleTagIDs(articleIDs)
+	if err != nil {
+		helper.Error(c, 1, "获取我的文章失败")
+		return
+	}
 	list := make([]api.MyArticleItem, 0, len(rows))
 	for _, row := range rows {
+		tagIDs := tagIDsByArticle[row.ID]
+		if tagIDs == nil {
+			tagIDs = make([]int64, 0)
+		}
 		list = append(list, api.MyArticleItem{
 			ID:         row.ID,
 			Title:      row.Title,
 			CreatedAt:  row.CreatedAt,
 			ViewCount:  row.ViewCount,
 			CategoryID: row.CategoryID,
-			TagIDs:     model.ParseInt64JSON(row.TagIDsRaw),
+			TagIDs:     tagIDs,
 		})
 	}
 	helper.Success(c, api.GetMyArticlesResp{List: list}, "获取我的文章成功")
+}
+
+// loadArticleTagIDs 从 article_tag 关联表批量查询文章标签 ID，按标签 ID 升序分组。
+func loadArticleTagIDs(articleIDs []int64) (map[int64][]int64, error) {
+	result := make(map[int64][]int64, len(articleIDs))
+	if len(articleIDs) == 0 {
+		return result, nil
+	}
+	var rows []struct {
+		ArticleID int64
+		TagID     int64
+	}
+	if err := dao.Db.Model(&model.ArticleTag{}).
+		Select("article_id, tag_id").
+		Where("article_id IN ?", articleIDs).
+		Order("article_id ASC, tag_id ASC").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.ArticleID] = append(result[row.ArticleID], row.TagID)
+	}
+	return result, nil
 }
 
 // UpdateProfile 保存当前登录管理员的个人信息。
@@ -119,7 +156,7 @@ func (adminHandler) UpdateProfile(c *gin.Context) {
 	}
 
 	var user model.User
-	if err := dao.Db.Select("id, nickname, email").First(&user, info.UID).Error; err != nil {
+	if err := dao.Db.Select("id, nickname, email, avatar").First(&user, info.UID).Error; err != nil {
 		helper.Error(c, 1, "用户不存在")
 		return
 	}
@@ -146,32 +183,55 @@ func (adminHandler) UpdateProfile(c *gin.Context) {
 		return
 	}
 
+	now := time.Now()
+	signature := strings.TrimSpace(req.Signature)
+	address := strings.TrimSpace(req.Address)
+	education := strings.TrimSpace(req.Education)
+	workExperience := strings.TrimSpace(req.WorkExperience)
+	socialAccounts := encodeJSON(cleanSocialAccounts(req.SocialAccounts))
+	techFields := encodeJSON(cleanStringList(req.TechFields, 20, 30))
+	hobbies := encodeJSON(cleanStringList(req.Hobbies, 20, 30))
+
 	updates := map[string]any{
 		"nickname":        newNickname,
-		"signature":       strings.TrimSpace(req.Signature),
-		"address":         strings.TrimSpace(req.Address),
-		"education":       strings.TrimSpace(req.Education),
-		"work_experience": strings.TrimSpace(req.WorkExperience),
-		"social_accounts": encodeJSON(cleanSocialAccounts(req.SocialAccounts)),
-		"tech_fields":     encodeJSON(cleanStringList(req.TechFields, 20, 30)),
-		"hobbies":         encodeJSON(cleanStringList(req.Hobbies, 20, 30)),
-		"pinned_articles": encodeJSON(pinnedIDs),
-		"updated_at":      time.Now(),
+		"signature":       signature,
+		"address":         address,
+		"education":       education,
+		"work_experience": workExperience,
+		"social_accounts": socialAccounts,
+		"tech_fields":     techFields,
+		"hobbies":         hobbies,
+		"updated_at":      now,
 	}
-	// 昵称只保存在 user 表，文章展示作者统一按 user_id 关联读取，无需回刷文章表。
-	if err := dao.Db.Model(&model.User{}).Where("id = ?", user.ID).Updates(updates).Error; err != nil {
+	// 资料字段在 user 表，置顶文章在 user_pinned_article 表，同一事务内更新，保证要么全部成功、要么全部失败。
+	err = dao.Db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Model(&model.User{}).Where("id = ?", user.ID).Updates(updates).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("user_id = ?", user.ID).Delete(&model.UserPinnedArticle{}).Error; err != nil {
+			return err
+		}
+		if len(pinnedIDs) == 0 {
+			return nil
+		}
+		rows := make([]model.UserPinnedArticle, 0, len(pinnedIDs))
+		for i, articleID := range pinnedIDs {
+			rows = append(rows, model.UserPinnedArticle{UserID: user.ID, ArticleID: articleID, Sort: int32(i + 1)})
+		}
+		return tx.Create(&rows).Error
+	})
+	if err != nil {
 		helper.Error(c, 1, "保存失败，请稍后重试")
 		return
 	}
 	user.Nickname = newNickname
-	user.Signature = updates["signature"].(string)
-	user.Address = updates["address"].(string)
-	user.Education = updates["education"].(string)
-	user.WorkExperience = updates["work_experience"].(string)
-	user.SocialAccounts = updates["social_accounts"].(string)
-	user.TechFields = updates["tech_fields"].(string)
-	user.Hobbies = updates["hobbies"].(string)
-	user.PinnedArticles = updates["pinned_articles"].(string)
+	user.Signature = signature
+	user.Address = address
+	user.Education = education
+	user.WorkExperience = workExperience
+	user.SocialAccounts = socialAccounts
+	user.TechFields = techFields
+	user.Hobbies = hobbies
 	email, err := helper.DecryptEmail(user.Email)
 	if err != nil {
 		helper.Error(c, 1, "保存失败，请稍后重试")
@@ -240,7 +300,7 @@ func (adminHandler) UploadAvatar(c *gin.Context) {
 		return
 	}
 	oldAvatar := user.Avatar
-	if err := dao.Db.Model(&model.User{}).Where("id = ?", user.ID).
+	if err := dao.Db.Model(&model.User{}).Where("id = ?", info.UID).
 		UpdateColumns(map[string]any{"avatar": url, "updated_at": time.Now()}).Error; err != nil {
 		helper.RemoveUploadFile(url)
 		helper.Error(c, 1, "保存头像失败，请稍后重试")
@@ -256,7 +316,7 @@ func buildProfileResp(user model.User) api.AdminProfileResp {
 	return api.AdminProfileResp{
 		UserID:         user.ID,
 		Nickname:       user.Nickname,
-		Identity:       rbac.LoadDisplayIdentity(user.ID),
+		Identities:     rbac.LoadDisplayIdentity(user.ID),
 		Email:          user.Email,
 		Avatar:         user.Avatar,
 		Signature:      user.Signature,
@@ -266,7 +326,7 @@ func buildProfileResp(user model.User) api.AdminProfileResp {
 		SocialAccounts: decodeSocialAccounts(user.SocialAccounts),
 		TechFields:     decodeStringList(user.TechFields),
 		Hobbies:        decodeStringList(user.Hobbies),
-		PinnedArticles: loadPinnedArticles(user.PinnedArticles),
+		PinnedArticles: loadPinnedArticles(user.ID),
 	}
 }
 
@@ -311,41 +371,32 @@ func filterOwnArticleIDs(userID int64, ids []int64) ([]int64, error) {
 	return result, nil
 }
 
-// loadPinnedArticles 按保存的顺序补全置顶文章的标题等信息。
-func loadPinnedArticles(raw string) []api.PinnedArticle {
-	ids := decodeInt64List(raw)
-	result := make([]api.PinnedArticle, 0, len(ids))
-	if len(ids) == 0 {
+// loadPinnedArticles 按置顶顺序补全文章标题等信息；只返回仍存在的已发布文章。
+func loadPinnedArticles(userID int64) []api.PinnedArticle {
+	result := make([]api.PinnedArticle, 0)
+	var rows []struct {
+		ID        int64     `gorm:"column:id"`
+		Title     string    `gorm:"column:title"`
+		CreatedAt time.Time `gorm:"column:created_at"`
+		ViewCount int32     `gorm:"column:view_count"`
+	}
+	if err := dao.Db.Table(model.TableNameUserPinnedArticle+" AS upa").
+		Select("a.id, a.title, a.created_at, a.view_count").
+		Joins("JOIN article AS a ON a.id = upa.article_id").
+		Where("upa.user_id = ? AND a.status = ?", userID, model.ArticleStatusPublished).
+		Order("upa.sort ASC, upa.article_id ASC").
+		Scan(&rows).Error; err != nil {
 		return result
 	}
-
-	var articles []model.Article
-	if err := dao.Db.Select("id, title, created_at, view_count").
-		Where("id IN ? AND status = ?", ids, model.ArticleStatusPublished).
-		Find(&articles).Error; err != nil {
-		return result
-	}
-	byID := make(map[int64]model.Article, len(articles))
-	for _, article := range articles {
-		byID[article.ID] = article
-	}
-	for _, id := range ids {
-		article, ok := byID[id]
-		if !ok {
-			continue
-		}
+	for _, row := range rows {
 		result = append(result, api.PinnedArticle{
-			ID:        article.ID,
-			Title:     article.Title,
-			CreatedAt: article.CreatedAt,
-			ViewCount: article.ViewCount,
+			ID:        row.ID,
+			Title:     row.Title,
+			CreatedAt: row.CreatedAt,
+			ViewCount: row.ViewCount,
 		})
 	}
 	return result
-}
-
-func decodeInt64List(raw string) []int64 {
-	return model.ParseInt64JSON(raw)
 }
 
 func encodeJSON(value any) string {

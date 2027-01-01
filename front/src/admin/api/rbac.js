@@ -60,7 +60,7 @@ export function assignUserRoles(payload) {
   return request("/admin/user/roles", { method: "PUT", body: payload });
 }
 
-// 设置用户身份标识，identity 传空表示恢复默认角色身份。
+// 设置用户展示身份列表（角色身份或自定义头衔，最多 3 个），identities 传空数组表示恢复默认角色身份。
 export function updateUserIdentity(payload) {
   return request("/admin/user/identity", { method: "PUT", body: payload });
 }

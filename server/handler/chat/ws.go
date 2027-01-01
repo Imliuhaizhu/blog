@@ -78,10 +78,6 @@ func (handler) WS(c *gin.Context) {
 		c.AbortWithStatusJSON(http.StatusInternalServerError, api.WSErrorResp{Error: "服务暂时不可用"})
 		return
 	}
-	if user.Deleted {
-		closeAfterUpgrade(c, CloseCodeSessionInvalid, "账号不可用")
-		return
-	}
 	if user.IsBannedAt(time.Now()) {
 		closeAfterUpgrade(c, CloseCodeBanned, "账号已被封禁")
 		return
@@ -105,17 +101,15 @@ func (handler) WS(c *gin.Context) {
 	}
 
 	wsUser := &User{
-		ID:             user.ID,
-		Nickname:       user.Nickname,
-		Identity:       user.Identity,
-		Avatar:         user.Avatar,
-		Role:           user.Role,
-		TokenVersion:   claims.Ver,
-		RealNameStatus: user.RealNameStatus,
-		MutedUntil:     user.MutedUntil,
-		BannedForever:  user.BannedForever,
-		BannedUntil:    user.BannedUntil,
-		Deleted:        user.Deleted,
+		ID:            user.ID,
+		Nickname:      user.Nickname,
+		Identities:    user.Identities,
+		Avatar:        user.Avatar,
+		Role:          user.Role,
+		TokenVersion:  claims.Ver,
+		MutedUntil:    user.MutedUntil,
+		BannedForever: user.BannedForever,
+		BannedUntil:   user.BannedUntil,
 	}
 	service.Serve(conn, wsUser, ip, lastID)
 }

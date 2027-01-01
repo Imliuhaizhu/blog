@@ -30,16 +30,6 @@ func ParseInt64JSON(raw string) []int64 {
 	return list
 }
 
-// ContainsInt64 判断整数切片中是否包含目标值。
-func ContainsInt64(list []int64, target int64) bool {
-	for _, item := range list {
-		if item == target {
-			return true
-		}
-	}
-	return false
-}
-
 // JSONContainsArg 生成 MySQL JSON_CONTAINS 的第二参数：JSON 数字文本。
 func JSONContainsArg(id int64) string {
 	return strconv.FormatInt(id, 10)

@@ -29,4 +29,10 @@ func registerRBAC(r *gin.Engine, admin *gin.RouterGroup) {
 	admin.GET("/user/list", middleware.RequirePermission("user:list"), rbac.Handler.ListUsers)
 	admin.PUT("/user/roles", middleware.RequirePermission("user:assign-role"), rbac.Handler.AssignUserRoles)
 	admin.PUT("/user/identity", middleware.RequirePermission("user:update-identity"), rbac.Handler.UpdateUserIdentity)
+
+	// 前台本人展示身份选择：登录用户从自己拥有的角色中挑选最多 3 个对外展示。
+	userGroup := r.Group("/user")
+	userGroup.Use(middleware.AuthRequired)
+	userGroup.GET("/identities", rbac.Handler.GetMyIdentities)
+	userGroup.PUT("/identities", rbac.Handler.UpdateMyIdentities)
 }

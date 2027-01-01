@@ -179,20 +179,26 @@ type UserRoleItem struct {
 	Status int8   `json:"status" description:"角色状态：1启用 0停用"`
 }
 
+// UserIdentityItem 是一条对外展示身份配置：role_id 大于 0 表示来源于角色，否则为自定义头衔。
+type UserIdentityItem struct {
+	RoleID int64  `json:"role_id" description:"来源角色 ID；为 0 表示自定义头衔"`
+	Name   string `json:"name" description:"展示名称：来源于角色时为角色名称，自定义时为头衔文本"`
+}
+
 // AdminUserItem 是后台用户列表条目。
 type AdminUserItem struct {
-	ID              int64          `json:"id" description:"用户 ID"`
-	Nickname        string         `json:"nickname" description:"用户昵称"`
-	Email           string         `json:"email" description:"脱敏后的邮箱地址"`
-	Roles           []UserRoleItem `json:"roles" description:"用户绑定的角色列表"`
-	IsAdmin         bool           `json:"is_admin" description:"是否为内置超级管理员"`
-	Identity        string         `json:"identity" description:"当前对外展示的身份标识，空表示普通读者"`
-	DefaultIdentity string         `json:"default_identity" description:"默认角色身份标识，空表示无角色身份"`
-	CustomIdentity  string         `json:"custom_identity" description:"管理员手动覆盖的身份标识，空表示跟随默认角色"`
-	Status          string         `json:"status" description:"账号状态：normal 正常，banned 已封禁"`
-	BannedUntil     *time.Time     `json:"banned_until" description:"封禁截止时间，永久封禁或未封禁为 null"`
-	MutedUntil      *time.Time     `json:"muted_until" description:"禁言截止时间，未禁言或已到期为 null"`
-	CreatedAt       time.Time      `json:"created_at" description:"注册时间"`
+	ID                 int64              `json:"id" description:"用户 ID"`
+	Nickname           string             `json:"nickname" description:"用户昵称"`
+	Email              string             `json:"email" description:"脱敏后的邮箱地址"`
+	Roles              []UserRoleItem     `json:"roles" description:"用户绑定的角色列表"`
+	IsAdmin            bool               `json:"is_admin" description:"是否为内置超级管理员"`
+	Identities         []string           `json:"identities" description:"当前对外展示的身份标识列表（最多 3 个），空表示普通读者"`
+	DefaultIdentities  []string           `json:"default_identities" description:"未显式选择时默认展示的角色名列表（最多 3 个）"`
+	SelectedIdentities []UserIdentityItem `json:"selected_identities" description:"用户当前显式选择的展示身份列表，空表示跟随默认角色身份"`
+	Status             string             `json:"status" description:"账号状态：normal 正常，banned 已封禁"`
+	BannedUntil        *time.Time         `json:"banned_until" description:"封禁截止时间，永久封禁或未封禁为 null"`
+	MutedUntil         *time.Time         `json:"muted_until" description:"禁言截止时间，未禁言或已到期为 null"`
+	CreatedAt          time.Time          `json:"created_at" description:"注册时间"`
 }
 
 // AdminUserListResp 是后台用户列表响应。
@@ -210,14 +216,35 @@ type AssignUserRolesReq struct {
 // AssignUserRolesResp 是给用户分配角色响应。
 type AssignUserRolesResp struct{}
 
-// UpdateUserIdentityReq 是修改用户身份标识的请求体。
+// UpdateUserIdentityReq 是修改用户展示身份的请求体。
 type UpdateUserIdentityReq struct {
-	UserID   int64  `json:"user_id" binding:"required" description:"目标用户 ID"`
-	Identity string `json:"identity" description:"自定义身份标识，留空表示恢复默认角色身份"`
+	UserID     int64              `json:"user_id" binding:"required" description:"目标用户 ID"`
+	Identities []UserIdentityItem `json:"identities" description:"展示身份列表，按顺序最多 3 个；空数组表示恢复默认角色身份"`
 }
 
-// UpdateUserIdentityResp 是修改用户身份标识响应。
+// UpdateUserIdentityResp 是修改用户展示身份响应。
 type UpdateUserIdentityResp struct {
-	UserID   int64  `json:"user_id" description:"目标用户 ID"`
-	Identity string `json:"identity" description:"保存后实际对外展示的身份标识"`
+	UserID     int64    `json:"user_id" description:"目标用户 ID"`
+	Identities []string `json:"identities" description:"保存后实际对外展示的身份标识列表"`
+}
+
+// GetMyIdentitiesReq 无请求参数。
+type GetMyIdentitiesReq struct{}
+
+// GetMyIdentitiesResp 是当前登录用户可配置的展示身份信息。
+type GetMyIdentitiesResp struct {
+	Identities        []string           `json:"identities" description:"当前实际对外展示的身份标识列表"`
+	DefaultIdentities []string           `json:"default_identities" description:"未显式选择时默认展示的角色名列表（最多 3 个）"`
+	Selected          []UserIdentityItem `json:"selected" description:"当前显式选择的展示身份列表，空表示跟随默认角色身份"`
+	AvailableRoles    []UserIdentityItem `json:"available_roles" description:"本人拥有的启用角色列表，可供选择展示"`
+}
+
+// UpdateMyIdentitiesReq 是本人修改自己展示身份的请求体。
+type UpdateMyIdentitiesReq struct {
+	Identities []UserIdentityItem `json:"identities" description:"选择的展示身份列表，按顺序最多 3 个；仅允许本人拥有的启用角色与已有的自定义头衔；空数组表示恢复默认角色身份"`
+}
+
+// UpdateMyIdentitiesResp 是本人修改展示身份响应。
+type UpdateMyIdentitiesResp struct {
+	Identities []string `json:"identities" description:"保存后实际对外展示的身份标识列表"`
 }

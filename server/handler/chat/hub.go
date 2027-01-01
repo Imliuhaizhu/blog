@@ -167,7 +167,7 @@ func (h *Hub) collectOnlineUsersLocked() []api.OnlineUser {
 		list = append(list, api.OnlineUser{
 			UserID:      c.user.ID,
 			Username:    c.user.Nickname,
-			Identity:    c.user.Identity,
+			Identities:  c.user.Identities,
 			Role:        c.user.Role,
 			Connections: 1,
 			ConnectedAt: c.connectedAt,

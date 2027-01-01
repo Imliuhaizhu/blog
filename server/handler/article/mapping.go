@@ -4,7 +4,6 @@ import (
 	api "blog/api/article"
 	"blog/dao"
 	"blog/dao/model"
-	"sort"
 )
 
 func articleItemFromModel(item model.Article, author string, likeCount int32) api.ArticleItem {
@@ -20,14 +19,6 @@ func articleItemFromModel(item model.Article, author string, likeCount int32) ap
 		ViewCount:  item.ViewCount,
 		LikeCount:  likeCount,
 	}
-}
-
-func tagItemsFromModel(tags []model.Tag) []api.TagItem {
-	items := make([]api.TagItem, 0, len(tags))
-	for _, tag := range tags {
-		items = append(items, api.TagItem{ID: tag.ID, Name: tag.Name})
-	}
-	return items
 }
 
 // loadAuthorNames 批量查询作者昵称，作者展示名统一来自 user 表，避免文章表冗余存储。
@@ -58,56 +49,68 @@ func loadAuthorNames(articles []model.Article) (map[int64]string, error) {
 	return names, nil
 }
 
-// loadLikeCounts 从文章行的 liked_user_ids JSON 列表计算每篇文章的点赞数。
-func loadLikeCounts(articles []model.Article) map[int64]int32 {
+// loadLikeCounts 从 article_like 表按文章分组统计点赞数，没有点赞的文章不在返回的 map 中。
+func loadLikeCounts(articles []model.Article) (map[int64]int32, error) {
 	counts := make(map[int64]int32, len(articles))
+	ids := make([]int64, 0, len(articles))
 	for _, item := range articles {
-		counts[item.ID] = int32(len(item.LikedUserIDList()))
+		ids = append(ids, item.ID)
 	}
-	return counts
-}
-
-// loadTagsByArticle 根据一批文章的 tag_ids 批量查询标签，按标签 ID 升序分组返回。
-func loadTagsByArticle(articles []model.Article) (map[int64][]api.TagItem, error) {
-	result := make(map[int64][]api.TagItem, len(articles))
-	allTagIDs := make([]int64, 0)
-	seen := make(map[int64]struct{})
-	tagIDsByArticle := make(map[int64][]int64, len(articles))
-	for _, item := range articles {
-		ids := item.TagIDList()
-		tagIDsByArticle[item.ID] = ids
-		for _, tagID := range ids {
-			if _, ok := seen[tagID]; ok {
-				continue
-			}
-			seen[tagID] = struct{}{}
-			allTagIDs = append(allTagIDs, tagID)
-		}
+	if len(ids) == 0 {
+		return counts, nil
 	}
-	if len(allTagIDs) == 0 {
-		return result, nil
+	var rows []struct {
+		ArticleID int64
+		LikeCount int32
 	}
-	var tags []model.Tag
-	if err := dao.Db.Table(model.TableNameTag).
-		Select("id, name").
-		Where("id IN ?", allTagIDs).
-		Find(&tags).Error; err != nil {
+	if err := dao.Db.Model(&model.ArticleLike{}).
+		Select("article_id, COUNT(*) AS like_count").
+		Where("article_id IN ?", ids).
+		Group("article_id").
+		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	tagByID := make(map[int64]model.Tag, len(tags))
-	for _, tag := range tags {
-		tagByID[tag.ID] = tag
+	for _, row := range rows {
+		counts[row.ArticleID] = row.LikeCount
 	}
-	for articleID, ids := range tagIDsByArticle {
-		list := make([]api.TagItem, 0, len(ids))
-		sortedIDs := append([]int64(nil), ids...)
-		sort.Slice(sortedIDs, func(i, j int) bool { return sortedIDs[i] < sortedIDs[j] })
-		for _, tagID := range sortedIDs {
-			if tag, ok := tagByID[tagID]; ok {
-				list = append(list, api.TagItem{ID: tag.ID, Name: tag.Name})
-			}
-		}
-		result[articleID] = list
+	return counts, nil
+}
+
+// loadTagsByArticle 通过 article_tag 关联表批量查询文章标签，按标签 ID 升序分组返回。
+func loadTagsByArticle(articles []model.Article) (map[int64][]api.TagItem, error) {
+	result := make(map[int64][]api.TagItem, len(articles))
+	ids := make([]int64, 0, len(articles))
+	for _, item := range articles {
+		ids = append(ids, item.ID)
+	}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	var rows []struct {
+		ArticleID int64
+		TagID     int64
+		TagName   string
+	}
+	if err := dao.Db.Table(model.TableNameArticleTag).
+		Select("article_tag.article_id, tag.id AS tag_id, tag.name AS tag_name").
+		Joins("JOIN `tag` ON `tag`.id = article_tag.tag_id").
+		Where("article_tag.article_id IN ?", ids).
+		Order("article_tag.article_id ASC, article_tag.tag_id ASC").
+		Scan(&rows).Error; err != nil {
+		return nil, err
+	}
+	for _, row := range rows {
+		result[row.ArticleID] = append(result[row.ArticleID], api.TagItem{ID: row.TagID, Name: row.TagName})
 	}
 	return result, nil
+}
+
+// loadTagIDsByArticle 查询单篇文章关联的标签 ID 列表，按标签 ID 升序返回。
+func loadTagIDsByArticle(articleID int64) ([]int64, error) {
+	tagIDs := make([]int64, 0)
+	err := dao.Db.Model(&model.ArticleTag{}).
+		Where("article_id = ?", articleID).
+		Order("tag_id ASC").
+		Pluck("tag_id", &tagIDs).Error
+	return tagIDs, err
 }

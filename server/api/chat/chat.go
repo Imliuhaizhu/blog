@@ -13,17 +13,16 @@ type HealthzResp struct {
 
 // MessageItem 是聊天历史消息的返回项。
 type MessageItem struct {
-	ID              int64  `json:"id" description:"消息 ID"`
-	UserID          int64  `json:"user_id" description:"发送消息的用户 ID"`
-	Username        string `json:"username" description:"发送消息的用户昵称"`
-	Identity        string `json:"identity,omitempty" description:"发送消息的用户身份标识，空表示无"`
-	Avatar          string `json:"avatar,omitempty" description:"发送消息的用户头像地址"`
-	Content         string `json:"content" description:"消息正文"`
-	ReplyToID       int64  `json:"reply_to_id,omitempty" description:"被引用消息的 ID"`
-	ReplyToUsername string `json:"reply_to_username,omitempty" description:"被引用消息的发送者昵称"`
-	ReplyToContent  string `json:"reply_to_content,omitempty" description:"被引用消息的内容快照"`
-	IPRegion        string `json:"ip_region,omitempty" description:"发送者 IP 归属地"`
-	CreatedAt       string `json:"created_at" description:"消息发送时间（RFC3339）"`
+	ID              int64    `json:"id" description:"消息 ID"`
+	UserID          int64    `json:"user_id" description:"发送消息的用户 ID"`
+	Username        string   `json:"username" description:"发送消息的用户昵称"`
+	Identities      []string `json:"identities,omitempty" description:"发送消息的用户身份标识列表（最多 3 个），空表示无"`
+	Avatar          string   `json:"avatar,omitempty" description:"发送消息的用户头像地址"`
+	Content         string   `json:"content" description:"消息正文"`
+	ReplyToID       int64    `json:"reply_to_id,omitempty" description:"被引用消息的 ID"`
+	ReplyToUsername string   `json:"reply_to_username,omitempty" description:"被引用消息的发送者昵称"`
+	ReplyToContent  string   `json:"reply_to_content,omitempty" description:"被引用消息的内容快照"`
+	CreatedAt       string   `json:"created_at" description:"消息发送时间（RFC3339）"`
 }
 
 // GetMessagesReq 是历史消息查询参数。
@@ -44,15 +43,13 @@ type GetMeReq struct{}
 
 // GetMeResp 是当前登录用户聊天室状态。
 type GetMeResp struct {
-	ID              int64      `json:"id" description:"用户 ID"`
-	Nickname        string     `json:"nickname" description:"用户昵称"`
-	Identity        string     `json:"identity" description:"当前用户对外展示的身份标识，空表示无"`
-	Role            int32      `json:"role" description:"用户角色：0 读者，1 管理员"`
-	RealNameStatus  int8       `json:"real_name_status" description:"实名认证状态：0 未认证，1 已认证"`
-	MutedUntil      *time.Time `json:"muted_until" description:"禁言截止时间，未禁言为 null"`
-	BannedForever   bool       `json:"banned_forever" description:"是否被永久封禁"`
-	BannedUntil     *time.Time `json:"banned_until" description:"封禁截止时间，未封禁或永久封禁为 null"`
-	RequireRealName bool       `json:"require_real_name" description:"聊天室是否要求实名认证后才能发言"`
+	ID            int64      `json:"id" description:"用户 ID"`
+	Nickname      string     `json:"nickname" description:"用户昵称"`
+	Identities    []string   `json:"identities" description:"当前用户对外展示的身份标识列表（最多 3 个），空表示无"`
+	Role          int32      `json:"role" description:"用户角色：0 读者，1 管理员"`
+	MutedUntil    *time.Time `json:"muted_until" description:"禁言截止时间，未禁言为 null"`
+	BannedForever bool       `json:"banned_forever" description:"是否被永久封禁"`
+	BannedUntil   *time.Time `json:"banned_until" description:"封禁截止时间，未封禁或永久封禁为 null"`
 }
 
 // RecallMessageReq 是撤回消息请求。
@@ -215,7 +212,6 @@ type AdminMessageItem struct {
 	Username  string    `gorm:"column:username" json:"username" description:"发送消息的用户昵称"`
 	Content   string    `gorm:"column:content" json:"content" description:"消息正文"`
 	Status    int8      `gorm:"column:status" json:"status" description:"消息状态：0 已删除，1 正常"`
-	IPRegion  string    `gorm:"column:ip_region" json:"ip_region" description:"发送者 IP 归属地"`
 	CreatedAt time.Time `gorm:"column:created_at" json:"created_at" description:"消息发送时间"`
 }
 
@@ -264,7 +260,7 @@ type AdminUserCommentsResp struct {
 type OnlineUser struct {
 	UserID      int64      `json:"user_id" description:"在线用户 ID"`
 	Username    string     `json:"username" description:"在线用户昵称"`
-	Identity    string     `json:"identity" description:"在线用户身份标识，空表示无"`
+	Identities  []string   `json:"identities" description:"在线用户身份标识列表（最多 3 个），空表示无"`
 	Role        int32      `json:"role" description:"用户角色：0 读者，1 管理员"`
 	Connections int        `json:"connections" description:"该用户当前 WebSocket 连接数"`
 	ConnectedAt time.Time  `json:"connected_at" description:"首次连接时间"`

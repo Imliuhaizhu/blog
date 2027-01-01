@@ -4,11 +4,8 @@ package rbac
 import (
 	"blog/dao"
 	"blog/dao/model"
-	"errors"
 	"sync"
 	"time"
-
-	"gorm.io/gorm"
 )
 
 const identityCacheTTL = 30 * time.Second
@@ -57,15 +54,12 @@ func IsAdminUser(uid int64) bool {
 
 func loadIdentityFromDB(uid int64) (Identity, error) {
 	identity := Identity{Permissions: make(map[string]struct{})}
-	var u model.User
-	err := dao.Db.Select("role_ids").Where("id = ?", uid).First(&u).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return identity, nil
-	}
-	if err != nil {
+	var roleIDs []int64
+	if err := dao.Db.Model(&model.UserRole{}).
+		Where("user_id = ?", uid).
+		Pluck("role_id", &roleIDs).Error; err != nil {
 		return Identity{}, err
 	}
-	roleIDs := u.RoleIDList()
 	if len(roleIDs) == 0 {
 		return identity, nil
 	}

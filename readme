@@ -12,18 +12,18 @@ cd E:\blog\front && npm run dev
 
 ## 聊天室（Go 后端 + 前台）
 
-- 后端：集成在 `E:\blog\server` 的 Gin 服务中（`main.go` 启动时 AutoMigrate 创建 `chat_*` 表并注册 `router.RegisterChat`），需重启后端加载新路由。
+- 后端：集成在 `E:\blog\server` 的 Gin 服务中（`main.go` 启动时 AutoMigrate 创建聊天室相关表并注册聊天室路由），需重启后端加载新路由。
 - 前台：顶部导航「聊天室」，路由 `/chat`（需登录）；默认同源连接 `/ws`（Vite 代理到 8008）和 `/api/*`，可用 `front/.env` 中 `VITE_CHAT_WS_URL` / `VITE_CHAT_API_URL` 覆盖，示例见 `front/.env.example`。
 - 协议与接口：WebSocket 使用 `Sec-WebSocket-Protocol: chat, <JWT>`（兼容 `?token=` 调试），JSON 信封 `chat / sync / system / online / delete / recall / error`；HTTP 接口（外部经 `/api` 前缀）：`GET /api/messages`、`POST /api/messages/:id/recall`、`GET /api/chat/me`、`POST /api/reports`、`POST /api/logout`、`GET /ws?last_id=`、`POST /api/admin/mute|kick|ban`、`DELETE /api/admin/messages/:id`、`GET /api/admin/reports`、`POST /api/admin/reports/:id/handle`、`GET /healthz`。
 - 当前定位：本地学习演示（A 档），**不是**已满足公开运营合规要求的版本，不得直接公开部署。
 
 ### 已完成（后端 M0–M6 核心链路）
 
-- M0：复用博客注册/登录（bcrypt + 图形验证码 + 邮箱验证码）；JWT 增加 `ver` 对应 `token_version`；登录失败限流（IP+账号 8 次/5 分钟）与注册 IP 限流；登录、注册、登出、管理操作写入 `chat_audit_logs`（账号脱敏）。
+- M0：复用博客注册/登录（bcrypt + 图形验证码 + 邮箱验证码）；JWT 增加 `ver` 对应 `token_version`；登录失败限流（IP+账号 8 次/5 分钟）与注册 IP 限流；登录、注册、登出、管理操作统一写入 `audit_log`（账号脱敏）。
 - M1/M2：`handler/chat/hub.go` 单 goroutine Hub 管理连接表；每连接 `readLoop` + `writeLoop` 双 goroutine；`send` 带缓冲，满则剔除慢客户端；`SetReadLimit` 2048、PongWait 60s、Ping 30s、写超时 10s、goroutine recover；Origin 白名单（`CHAT_ALLOWED_ORIGINS`）；每 IP 并发连接限制（`CHAT_MAX_CONNECTIONS_PER_IP`，默认 10）。
 - M3：`chat_messages` 落库（`(user_id, client_msg_id)` 唯一键去重、`status=0` 软删除）；`GET /api/messages` 分页；WS 连接 `last_id` 断线补发 `sync`。
 - M4：管理员 `mute / kick / ban / 删除消息` 接口；封禁支持限时封禁与永久封禁（记录封禁原因、时间、到期时间），提供黑名单列表 `GET /api/admin/chat/banlist` 与解除封禁 `POST /api/admin/chat/unban`；封禁状态与 `token_version` 同时接入博客全局鉴权中间件与登录接口：被封禁账号登录被拒、旧 token 评论/点赞/改资料/举报/聊天等请求均返回 403，解除封禁后需重新登录获取新令牌；禁言、封禁、`token_version` 落库；越权调用返回真实 HTTP 403；封禁/踢下线通过 Hub 以 1008/4003 关闭连接并广播在线人数；管理操作全部写审计与审核日志。
-- M5：本地敏感词拦截 + `chat_moderation_logs`；每用户令牌桶限流（1 条/秒，突发 5）；举报防重复与防自举报，管理端工单列表与 `delete / mute / dismiss` 处置并广播 `delete`；全员禁言开关（`POST /api/admin/chat/mute-all`，持久化在 `chat_settings`，只限制非管理员发言并向在线连接广播 `mute_all` 事件）；未实名发言门槛开关 `CHAT_REQUIRE_REALNAME`（默认关闭）。
+- M5：本地敏感词拦截并写入 `audit_log`（`module=chat_moderation`）；每用户令牌桶限流（1 条/秒，突发 5）；举报防重复与防自举报，管理端工单列表与 `delete / mute / dismiss` 处置并广播 `delete`；全员禁言开关（`POST /api/admin/chat/mute-all`，持久化在 `config` 表 `chat.global_muted` 配置项，只限制非管理员发言并向在线连接广播 `mute_all` 事件）。
 - M6：`/healthz` 健康检查；`http.Server` 优雅关闭 + Hub 关闭帧；不记录密码与 token（WebSocket token 走子协议避免进入 URL 访问日志）。
 - 认证安全：无/篡改/过期 token 握手返回 HTTP 401 不升级；被封禁或 `token_version` 失效在升级后以 1008/4001 关闭；前端 `4001/1008/4003` 不自动重连，并在重连前调用 `/api/chat/me` 检查登录态。
 - 前台已实现：`textContent` 渲染（无 `innerHTML`）、历史分页、首次进入/重新进入聊天室加载最近 50 条消息（WS 首次连接同步补发 + `GET /api/messages`）、消息引用回复（保存被引用消息快照，原消息撤回/删除后引用内容自动更新）、本人消息 2 分钟内撤回并广播 `recall`、在线人数（按账号去重）、指数退避重连、禁言提示、一键防护/本地屏蔽、举报弹窗、协议与未成年人保护页面、注册年龄确认与同意勾选。
@@ -32,22 +32,21 @@ cd E:\blog\front && npm run dev
 
 ### 仅演示 / 待补齐（依赖外部服务或合规手续）
 
-- 真实身份核验未接入：`chat_user_states.real_name_status` 仅预留字段与发言门槛开关（默认关闭）；
+- 真实身份核验未接入：聊天室与赛博斗蛐蛐暂无实名认证与准入门槛校验；
 - 内容审核只有本地敏感词兜底列表，未接入第三方内容审核服务；
-- IP 归属地仅预留字段，未接入 GeoIP 服务，前端暂不展示；
 - 账号注销功能已移除，当前不支持用户自助注销；一键防护/屏蔽仍为浏览器 `localStorage` 演示实现，未落库；
 - 用户协议、隐私政策、社区公约页面为模板，含【】占位内容，须法务审核。
 
 ### 上线前必须补齐
 
-- 接入真实实名核验与第三方内容审核 + 人工复核、日志留存不少于 6 个月（归档/防篡改/访问控制）、IP 归属地服务、账号注销与匿名化；
+- 接入真实实名核验与第三方内容审核 + 人工复核、日志留存不少于 6 个月（归档/防篡改/访问控制）、账号注销与匿名化；
 - 完成 ICP 备案、公安联网备案、等保/安全评估（如适用）；协议与规则文本经法务审核并替换全部【】占位内容；
 - 部署 HTTPS/WSS，配置 `CHAT_ALLOWED_ORIGINS` 为正式域名，反向代理同时转发 `/api` 与 `/ws`。
 
 ## RBAC 分权管理（v2）
 
-- 表结构：`role`（角色，内置 admin 不可改/停用/删）、`permission`（目录 1 → 菜单 2 → 操作 3 三层）、`user_role`、`role_permission`、`admin_audit_log`；均在 `dao/model/rbac.go`，启动时 `AutoMigrate` 自动建表。
-- 种子数据：`handler/rbac/seed.go` 的 `EnsureDefaults` 幂等初始化 3 个目录 + 9 个菜单 + 44 个操作（共 56 行，可授权 53 项），只内置 `admin` 角色，并把旧 `user.role = 1` 的用户迁移到 `user_role`。其余角色全部在后台自定义创建，编码自动生成 `custom_N`。种子权限节点只在数据库缺失该标识时插入，不覆盖后台手动修改；删除的节点不会被重启恢复。
+- 表结构：`role`（角色，内置 admin 不可改/停用/删）、`permission`（目录 1 → 菜单 2 → 操作 3 三层）、`user_role`、`audit_log`（统一审计/审核日志）；模型见 `dao/model/rbac.go` 与 `dao/model/audit.go`，启动时 `AutoMigrate` 自动建表。
+- 种子数据：`handler/rbac/seed.go` 的 `EnsureDefaults` 幂等初始化 3 个目录 + 9 个菜单 + 44 个操作（共 56 行，可授权 53 项），只内置 `admin` 角色。其余角色全部在后台自定义创建，编码自动生成 `custom_N`。种子权限节点只在数据库缺失该标识时插入，不覆盖后台手动修改；删除的节点不会被重启恢复。
 - 权限节点管理：代码新增需要鉴权的功能后，在后台“权限节点”页维护对应的目录/菜单/操作节点（权限标识需与 `RequirePermission` 使用的权限码一致），再在角色配置中勾选授权；不再使用的节点可直接删除，删除会同步清理角色授权并软删除（`permission.deleted_at`），重启后不会被种子数据复活。停用目录或菜单会级联停用其下级节点，停用节点立即退出鉴权。
 - 鉴权：JWT 只保留 `uid` + `ver`；`AuthRequired` 从 `dao/rbac` 加载用户身份缓存（30 秒 TTL，变更时清空）。路由用 `middleware.RequirePermission("article:delete", ...)` 按权限码校验，内置 admin 直接放行；聊天室管理接口使用 `middleware.ChatRequirePermission` 返回真实 HTTP 403。
 - 后台接口（均在 `/admin` 组下）：
@@ -56,7 +55,7 @@ cd E:\blog\front && npm run dev
   - `GET /admin/permission/list`：完整权限树（含停用节点）；`POST /admin/permission/create`、`PUT /admin/permission/update`、`DELETE /admin/permission/:id`：权限节点增删改（`permission:list` / `permission:create` / `permission:update` / `permission:delete`）
   - `GET /admin/role/list`、`POST /admin/role/create`、`PUT /admin/role/update`、`DELETE /admin/role/:id`、`GET /admin/role/permissions`、`PUT /admin/role/permissions`
   - `GET /admin/user/list`、`PUT /admin/user/roles`（禁止修改自己角色、至少保留一个超级管理员、变更后递增 token_version）
-  - `PUT /admin/user/identity`（需要 `user:update-identity` 权限）：设置或清空用户自定义身份标识；不设置时默认跟随排序最靠前的启用角色名（admin 默认“超级管理员”），留空保存恢复默认角色身份。身份标识通过 `user_profile.identity` 存储，并随 `/get_my_profile`、`/get_profile`、评论列表、聊天历史与 WebSocket 消息下发给所有用户展示。
+  - `PUT /admin/user/identity`（需要 `user:update-identity` 权限）：设置用户对外展示的身份列表，支持角色身份与自定义头衔，按选择顺序最多 3 个，传空数组恢复默认角色身份；未显式选择时默认展示该用户全部启用角色名（按排序取前 3 个）。本人也可通过 `GET/PUT /user/identities` 从自己拥有的启用角色中选择或移除展示身份（自定义头衔只能由管理员添加）。展示身份保存在 `user_identity` 表，最终结果以 `identities []string` 随 `/get_my_profile`、`/get_profile`、评论列表、聊天历史、在线用户与 WebSocket 消息下发。
 - 后台页面：`/admin/users`（用户管理：搜索、角色筛选、分配角色）与 `/admin/roles`（角色权限：角色管理页签支持自定义角色新建/复制模板/编辑/启停/删除、权限树勾选；权限节点页签支持目录/菜单/操作节点的增删改与启停）；侧边栏菜单按 `/admin/me/permissions` 返回结果过滤。
 - 权限映射要点：文章/评论/分类/标签/配置按模块动作映射；配置写操作共用 `config:update`；聊天室管理按 `chat:list` / `chat:mute` / `chat:ban` / `chat:delete-message` / `chat:handle-report` 拆分。
-- 兼容说明：登录与票据响应保留旧 `role` 字段（1 仅超级管理员），新增 `is_admin`、`permissions`、`has_admin_access`；旧 `user.role` 列暂保留只用于管理员迁移，不再参与鉴权。上线或本地验证时需重启后端进程加载新路由与种子数据。
+- 兼容说明：登录与票据响应保留旧 `role` 字段（1 仅超级管理员），新增 `is_admin`、`permissions`、`has_admin_access`；用户角色统一由 `user_role` 维护，不再在 `user` 表保存角色列。上线或本地验证时需重启后端进程加载新路由与种子数据。

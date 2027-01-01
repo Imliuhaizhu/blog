@@ -103,17 +103,21 @@ function renderContent(content) {
   );
 }
 
-function renderUser(username, userId, identity = "") {
+function renderUser(username, userId, identities = []) {
+  const tags = (Array.isArray(identities) ? identities : [])
+    .filter((item) => String(item || "").trim())
+    .slice(0, 3)
+    .map((identity) =>
+      h(
+        NTag,
+        { size: "tiny", bordered: false, type: "primary" },
+        { default: () => identity }
+      )
+    );
   return h("div", [
     h("div", { style: { display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" } }, [
       h("span", username || "未知用户"),
-      identity
-        ? h(
-            NTag,
-            { size: "tiny", bordered: false, type: "primary" },
-            { default: () => identity }
-          )
-        : null,
+      ...tags,
     ]),
     h(
       "div",
@@ -400,12 +404,6 @@ const messageColumns = [
     render: renderMessageStatus,
   },
   {
-    title: "IP归属地",
-    key: "ip_region",
-    width: 110,
-    render: (row) => row.ip_region || "-",
-  },
-  {
     title: "发送时间",
     key: "created_at",
     width: 170,
@@ -523,7 +521,7 @@ const onlineColumns = [
     title: "用户",
     key: "username",
     minWidth: 160,
-    render: (row) => renderUser(row.username, row.user_id, row.identity),
+    render: (row) => renderUser(row.username, row.user_id, row.identities),
   },
   {
     title: "状态",

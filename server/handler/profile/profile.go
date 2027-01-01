@@ -47,12 +47,27 @@ func (frontHandler) GetProfile(c *gin.Context) {
 		return
 	}
 
-	var user model.User
-	err = dao.Db.Model(&model.User{}).
-		Select("id, nickname, identity, avatar, signature, address, education, work_experience, social_accounts, tech_fields, hobbies").
-		Where("JSON_CONTAINS(role_ids, ?)", model.JSONContainsArg(adminRole.ID)).
-		Order("id asc").
-		First(&user).Error
+	var row struct {
+		UserID         int64  `gorm:"column:user_id"`
+		Nickname       string `gorm:"column:nickname"`
+		Avatar         string `gorm:"column:avatar"`
+		Signature      string `gorm:"column:signature"`
+		Address        string `gorm:"column:address"`
+		Education      string `gorm:"column:education"`
+		WorkExperience string `gorm:"column:work_experience"`
+		SocialAccounts string `gorm:"column:social_accounts"`
+		TechFields     string `gorm:"column:tech_fields"`
+		Hobbies        string `gorm:"column:hobbies"`
+	}
+	err = dao.Db.Table(model.TableNameUser+" AS u").
+		Select("u.id AS user_id, u.nickname, COALESCE(u.avatar, '') AS avatar, COALESCE(u.signature, '') AS signature, "+
+			"COALESCE(u.address, '') AS address, COALESCE(u.education, '') AS education, "+
+			"COALESCE(u.work_experience, '') AS work_experience, COALESCE(u.social_accounts, '') AS social_accounts, "+
+			"COALESCE(u.tech_fields, '') AS tech_fields, COALESCE(u.hobbies, '') AS hobbies").
+		Joins("JOIN user_role AS ur ON ur.user_id = u.id").
+		Where("ur.role_id = ?", adminRole.ID).
+		Order("u.id asc").
+		Take(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		helper.Success(c, resp, "获取个人信息成功")
 		return
@@ -62,17 +77,17 @@ func (frontHandler) GetProfile(c *gin.Context) {
 		return
 	}
 
-	resp.UserID = user.ID
-	resp.Nickname = user.Nickname
-	resp.Identity = rbac.LoadDisplayIdentity(user.ID)
-	resp.Avatar = user.Avatar
-	resp.Signature = user.Signature
-	resp.Address = user.Address
-	resp.Education = user.Education
-	resp.WorkExperience = user.WorkExperience
-	resp.SocialAccounts = decodeProfileSocialAccounts(user.SocialAccounts)
-	resp.TechFields = decodeProfileStringList(user.TechFields)
-	resp.Hobbies = decodeProfileStringList(user.Hobbies)
+	resp.UserID = row.UserID
+	resp.Nickname = row.Nickname
+	resp.Identities = rbac.LoadDisplayIdentity(row.UserID)
+	resp.Avatar = row.Avatar
+	resp.Signature = row.Signature
+	resp.Address = row.Address
+	resp.Education = row.Education
+	resp.WorkExperience = row.WorkExperience
+	resp.SocialAccounts = decodeProfileSocialAccounts(row.SocialAccounts)
+	resp.TechFields = decodeProfileStringList(row.TechFields)
+	resp.Hobbies = decodeProfileStringList(row.Hobbies)
 
 	helper.Success(c, resp, "获取个人信息成功")
 }
@@ -86,24 +101,32 @@ func (frontHandler) GetMyProfile(c *gin.Context) {
 		return
 	}
 
-	var user model.User
-	if err := dao.Db.Select("id, nickname, email, avatar").First(&user, info.UID).Error; err != nil {
+	var row struct {
+		ID       int64  `gorm:"column:id"`
+		Nickname string `gorm:"column:nickname"`
+		Email    string `gorm:"column:email"`
+		Avatar   string `gorm:"column:avatar"`
+	}
+	if err := dao.Db.Table(model.TableNameUser+" AS u").
+		Select("u.id, u.nickname, u.email, COALESCE(u.avatar, '') AS avatar").
+		Where("u.id = ?", info.UID).
+		Take(&row).Error; err != nil {
 		helper.Error(c, 1, "用户不存在")
 		return
 	}
 
-	email, err := helper.DecryptEmail(user.Email)
+	email, err := helper.DecryptEmail(row.Email)
 	if err != nil {
 		helper.Error(c, 1, "获取个人信息失败")
 		return
 	}
 
 	helper.Success(c, api.MyProfileResp{
-		UserID:   user.ID,
-		Nickname: user.Nickname,
-		Identity: rbac.LoadDisplayIdentity(user.ID),
-		Email:    helper.MaskEmail(email),
-		Avatar:   user.Avatar,
+		UserID:     row.ID,
+		Nickname:   row.Nickname,
+		Identities: rbac.LoadDisplayIdentity(row.ID),
+		Email:      helper.MaskEmail(email),
+		Avatar:     row.Avatar,
 	}, "获取个人信息成功")
 }
 

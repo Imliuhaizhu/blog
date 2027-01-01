@@ -21,11 +21,10 @@ const (
 
 // Service 组合 Hub、限流器与配置，是聊天室的核心服务对象。
 type Service struct {
-	hub             *Hub
-	limiter         *UserLimiter
-	connLimiter     *ConnLimiter
-	allowedOrigins  map[string]struct{}
-	requireRealName bool
+	hub            *Hub
+	limiter        *UserLimiter
+	connLimiter    *ConnLimiter
+	allowedOrigins map[string]struct{}
 }
 
 var (
@@ -67,11 +66,10 @@ func NewService() *Service {
 		}
 	}
 	return &Service{
-		hub:             NewHub(),
-		limiter:         NewUserLimiter(settings.RatePerSecond, settings.RateBurst),
-		connLimiter:     NewConnLimiter(settings.MaxConnectionsPerIP),
-		allowedOrigins:  origins,
-		requireRealName: settings.RequireRealName,
+		hub:            NewHub(),
+		limiter:        NewUserLimiter(settings.RatePerSecond, settings.RateBurst),
+		connLimiter:    NewConnLimiter(settings.MaxConnectionsPerIP),
+		allowedOrigins: origins,
 	}
 }
 
@@ -187,9 +185,6 @@ func (s *Service) handleClientMessage(c *Client, data []byte) (closeCode int, cl
 		s.hub.SendToClient(c, ErrorEvent(CodeSendFailed, "消息发送失败，请稍后重试"))
 		return 0, "", false
 	}
-	if fresh.Deleted {
-		return CloseCodeSessionInvalid, "账号不可用", true
-	}
 	if fresh.IsBannedAt(now) {
 		return CloseCodeBanned, "账号已被封禁", true
 	}
@@ -210,11 +205,6 @@ func (s *Service) handleClientMessage(c *Client, data []byte) (closeCode int, cl
 			return 0, "", false
 		}
 	}
-	if s.requireRealName && fresh.RealNameStatus != 1 {
-		s.hub.SendToClient(c, ErrorEvent(CodeRealNameNeeded, "请先完成实名认证后再发言"))
-		return 0, "", false
-	}
-
 	if !s.limiter.Allow(c.user.ID) {
 		s.hub.SendToClient(c, ErrorEvent(CodeRateLimited, "发送过于频繁，请稍后再试"))
 		return 0, "", false
@@ -241,7 +231,7 @@ func (s *Service) handleClientMessage(c *Client, data []byte) (closeCode int, cl
 		return 0, "", false
 	}
 
-	stored, duplicate, err := SaveMessage(fresh, incoming.ClientMsgID, incoming.Content, "", reply)
+	stored, duplicate, err := SaveMessage(fresh, incoming.ClientMsgID, incoming.Content, reply)
 	if err != nil {
 		log.Printf("消息落库失败 user=%d: %v", c.user.ID, err)
 		s.hub.SendToClient(c, ErrorEvent(CodeSendFailed, "消息发送失败，请稍后重试"))

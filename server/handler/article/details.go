@@ -92,18 +92,16 @@ func (frontHandler) GetDetails(c *gin.Context) {
 		return
 	}
 
-	// 根据文章行的 tag_ids JSON 列表查询标签的 id 和名称。
-	tags := make([]model.Tag, 0, len(a.TagIDList()))
-	if tagIDs := a.TagIDList(); len(tagIDs) > 0 {
-		if err := dao.Db.Table(model.TableNameTag).
-			Select("id, name").
-			Where("id IN ?", tagIDs).
-			Order("id ASC").
-			Find(&tags).Error; err != nil {
-			log.Printf("查询文章标签失败 article_id=%d: %v", a.ID, err)
-			helper.Error(c, 1, "获取文章失败，请稍后重试")
-			return
-		}
+	// 通过 article_tag 关联表查询文章标签，按标签 ID 升序返回。
+	tagMap, err := loadTagsByArticle([]model.Article{a})
+	if err != nil {
+		log.Printf("查询文章标签失败 article_id=%d: %v", a.ID, err)
+		helper.Error(c, 1, "获取文章失败，请稍后重试")
+		return
+	}
+	tags := tagMap[a.ID]
+	if tags == nil {
+		tags = make([]api.TagItem, 0)
 	}
 
 	site := siteconfig.Get()
@@ -115,8 +113,15 @@ func (frontHandler) GetDetails(c *gin.Context) {
 		return
 	}
 	author := authors[a.UserID]
-	likedUserIDs := a.LikedUserIDList()
-	likeCount := int32(len(likedUserIDs))
+
+	var likeCount int64
+	if err := dao.Db.Model(&model.ArticleLike{}).
+		Where("article_id = ?", a.ID).
+		Count(&likeCount).Error; err != nil {
+		log.Printf("查询文章点赞数失败 article_id=%d: %v", a.ID, err)
+		helper.Error(c, 1, "获取文章失败，请稍后重试")
+		return
+	}
 	copyright := api.ArticleCopyright{
 		Author:     author,
 		Link:       link,
@@ -128,12 +133,20 @@ func (frontHandler) GetDetails(c *gin.Context) {
 	// 已登录用户查询是否点过赞；未登录或令牌无效时 auth.Get 取不到信息，视为未点赞。
 	liked := false
 	if info, ok := auth.Get(c); ok {
-		liked = model.ContainsInt64(likedUserIDs, info.UID)
+		var count int64
+		if err := dao.Db.Model(&model.ArticleLike{}).
+			Where("article_id = ? AND user_id = ?", a.ID, info.UID).
+			Count(&count).Error; err != nil {
+			log.Printf("查询文章点赞状态失败 article_id=%d: %v", a.ID, err)
+			helper.Error(c, 1, "获取文章失败，请稍后重试")
+			return
+		}
+		liked = count > 0
 	}
 
 	resp := &api.GetDetailsResp{
-		Article:   articleItemFromModel(a, author, likeCount),
-		Tags:      tagItemsFromModel(tags),
+		Article:   articleItemFromModel(a, author, int32(likeCount)),
+		Tags:      tags,
 		Link:      link,
 		Liked:     liked,
 		Copyright: copyright,

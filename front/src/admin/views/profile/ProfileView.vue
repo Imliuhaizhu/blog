@@ -77,14 +77,17 @@ onMounted(loadProfile);
               <div class="profile-head-top">
                 <div class="profile-head-name-row">
                   <h1 class="profile-head-name">{{ profile.nickname }}</h1>
-                  <n-tag
-                    v-if="profile.identity"
-                    type="primary"
-                    round
-                    :bordered="false"
-                  >
-                    {{ profile.identity }}
-                  </n-tag>
+                  <template v-if="profile.identities?.length">
+                    <n-tag
+                      v-for="(item, idx) in profile.identities"
+                      :key="`${item}-${idx}`"
+                      type="primary"
+                      round
+                      :bordered="false"
+                    >
+                      {{ item }}
+                    </n-tag>
+                  </template>
                 </div>
                 <n-button
                   type="primary"

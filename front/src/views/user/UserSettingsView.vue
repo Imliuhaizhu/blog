@@ -4,12 +4,15 @@ import { useRouter } from "vue-router";
 import {
   changeEmail,
   changePassword,
+  fetchMyIdentities,
   fetchMyProfile,
   sendChangeEmailCode,
   sendChangePasswordCode,
+  updateMyIdentities,
   updateMyProfile,
   uploadMyAvatar,
 } from "../../api/article";
+import IdentityBadge from "../../components/IdentityBadge.vue";
 import { siteConfig } from "../../utils/siteConfig";
 
 const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -23,7 +26,13 @@ const uploading = ref(false);
 const error = ref("");
 const success = ref("");
 const nickname = ref("");
-const identity = ref("");
+const identities = ref([]);
+const availableRoles = ref([]);
+const selectedIdentities = ref([]);
+const defaultIdentities = ref([]);
+const identitySaving = ref(false);
+const identityError = ref("");
+const identitySuccess = ref("");
 const email = ref("");
 const avatar = ref("");
 const avatarInput = ref(null);
@@ -57,15 +66,89 @@ async function loadProfile() {
   loading.value = true;
   error.value = "";
   try {
-    const data = await fetchMyProfile();
+    const [data, identityData] = await Promise.all([
+      fetchMyProfile(),
+      fetchMyIdentities().catch(() => null),
+    ]);
     nickname.value = data.nickname || "";
-    identity.value = data.identity || "";
+    identities.value = Array.isArray(data.identities) ? data.identities : [];
     email.value = data.email || "";
     avatar.value = data.avatar || "";
+    if (identityData) {
+      availableRoles.value = Array.isArray(identityData.available_roles)
+        ? identityData.available_roles
+        : [];
+      selectedIdentities.value = Array.isArray(identityData.selected)
+        ? identityData.selected.map((item) => ({
+            role_id: item.role_id || 0,
+            name: item.name || "",
+          }))
+        : [];
+      defaultIdentities.value = Array.isArray(identityData.default_identities)
+        ? identityData.default_identities
+        : [];
+    }
   } catch (err) {
     error.value = err.message;
   } finally {
     loading.value = false;
+  }
+}
+
+function isRoleIdentitySelected(role) {
+  return selectedIdentities.value.some((item) => item.role_id === role.role_id);
+}
+
+function toggleRoleIdentity(role) {
+  if (identitySaving.value) {
+    return;
+  }
+  identityError.value = "";
+  identitySuccess.value = "";
+  const idx = selectedIdentities.value.findIndex(
+    (item) => item.role_id === role.role_id
+  );
+  if (idx >= 0) {
+    selectedIdentities.value.splice(idx, 1);
+    return;
+  }
+  if (selectedIdentities.value.length >= 3) {
+    identityError.value = "最多选择 3 个身份标识";
+    return;
+  }
+  selectedIdentities.value.push({ role_id: role.role_id, name: role.name });
+}
+
+function removeSelectedIdentity(idx) {
+  if (identitySaving.value) {
+    return;
+  }
+  identityError.value = "";
+  identitySuccess.value = "";
+  selectedIdentities.value.splice(idx, 1);
+}
+
+async function onSaveIdentities() {
+  if (identitySaving.value) {
+    return;
+  }
+  identitySaving.value = true;
+  identityError.value = "";
+  identitySuccess.value = "";
+  try {
+    const data = await updateMyIdentities(
+      selectedIdentities.value.map((item) => ({
+        role_id: item.role_id,
+        name: item.name,
+      }))
+    );
+    identities.value = Array.isArray(data?.identities) ? data.identities : [];
+    identitySuccess.value = "展示身份已更新";
+    window.dispatchEvent(new CustomEvent("my-profile-updated"));
+  } catch (err) {
+    identityError.value = err.message;
+  } finally {
+    identitySaving.value = false;
   }
 }
 
@@ -425,13 +508,61 @@ onBeforeUnmount(() => {
             </label>
             <p class="field-hint">昵称最多 30 个字，评论区会显示新昵称。</p>
 
-            <label class="field">
-              <span>身份标识</span>
-              <input :value="identity || '普通读者'" type="text" disabled />
-            </label>
-            <p class="field-hint">
-              身份标识由拥有相应权限的管理员设置，默认跟随角色，不能自行修改。
-            </p>
+            <div class="field">
+              <span>展示身份</span>
+              <div class="identity-current">
+                <IdentityBadge v-if="identities.length" :identities="identities" />
+                <span v-else class="field-hint">普通读者</span>
+              </div>
+              <p class="field-hint">
+                最多展示 3 个身份标识；未选择时默认展示前 3 个启用角色。可从自己拥有的角色中选择，自定义头衔由管理员设置。
+              </p>
+              <div v-if="selectedIdentities.length" class="identity-selected">
+                <button
+                  v-for="(item, idx) in selectedIdentities"
+                  :key="`${item.role_id}-${item.name}-${idx}`"
+                  type="button"
+                  class="identity-chip is-selected"
+                  :title="item.role_id > 0 ? '点击移除展示' : '管理员设置的自定义头衔，点击移除展示'"
+                  @click="removeSelectedIdentity(idx)"
+                >
+                  {{ item.name }}
+                  <span class="identity-chip-remove">×</span>
+                </button>
+              </div>
+              <p v-else class="field-hint">
+                当前未显式选择，默认展示：{{ defaultIdentities.length ? defaultIdentities.join("、") : "无" }}
+              </p>
+              <div v-if="availableRoles.length" class="identity-options">
+                <span class="field-hint">可选角色身份：</span>
+                <button
+                  v-for="role in availableRoles"
+                  :key="role.role_id"
+                  type="button"
+                  class="identity-chip"
+                  :class="{ 'is-selected': isRoleIdentitySelected(role) }"
+                  @click="toggleRoleIdentity(role)"
+                >
+                  {{ role.name }}
+                </button>
+              </div>
+              <p v-if="identityError" class="settings-message is-error">
+                {{ identityError }}
+              </p>
+              <p v-if="identitySuccess" class="settings-message is-success">
+                {{ identitySuccess }}
+              </p>
+              <div class="settings-actions">
+                <button
+                  class="btn"
+                  type="button"
+                  :disabled="identitySaving"
+                  @click="onSaveIdentities"
+                >
+                  {{ identitySaving ? "保存中…" : "保存展示身份" }}
+                </button>
+              </div>
+            </div>
 
             <label class="field">
               <span>当前邮箱（已脱敏）</span>
@@ -755,6 +886,48 @@ onBeforeUnmount(() => {
 
 .settings-message.is-success {
   color: var(--accent-strong);
+}
+
+.identity-current {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-height: 24px;
+}
+
+.identity-options,
+.identity-selected {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.identity-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  background: #fff;
+  color: #5a435c;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.identity-chip.is-selected {
+  border-color: var(--accent-strong);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-weight: 600;
+}
+
+.identity-chip-remove {
+  font-size: 12px;
+  line-height: 1;
 }
 
 @media (max-width: 760px) {

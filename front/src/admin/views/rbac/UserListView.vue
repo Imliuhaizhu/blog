@@ -57,7 +57,8 @@ const canUpdateIdentity = ref(false);
 const identityVisible = ref(false);
 const identitySaving = ref(false);
 const identityTarget = ref(null);
-const identityValue = ref("");
+const identityItems = ref([]);
+const identityCustomInput = ref("");
 
 const roleFilterOptions = computed(() => [
   { label: "全部角色", value: 0 },
@@ -286,34 +287,40 @@ const columns = [
   },
   {
     title: "身份标识",
-    key: "identity",
-    minWidth: 150,
+    key: "identities",
+    minWidth: 180,
     render(row) {
-      if (!row.identity) {
+      const identities = Array.isArray(row.identities) ? row.identities : [];
+      if (!identities.length) {
         return h(
           NTag,
           { size: "small", bordered: false },
           { default: () => "普通读者" }
         );
       }
+      const customNames = new Set(
+        (row.selected_identities || [])
+          .filter((item) => item.role_id === 0)
+          .map((item) => item.name)
+      );
       return h(
-        "span",
+        NSpace,
+        { size: 4, wrap: true },
         {
-          title: row.custom_identity
-            ? "管理员自定义身份标识"
-            : "跟随角色默认身份标识",
-        },
-        [
-          h(
-            NTag,
-            {
-              size: "small",
-              bordered: false,
-              type: row.custom_identity ? "success" : "primary",
-            },
-            { default: () => row.identity }
-          ),
-        ]
+          default: () =>
+            identities.map((name, idx) =>
+              h(
+                NTag,
+                {
+                  key: `${name}-${idx}`,
+                  size: "small",
+                  bordered: false,
+                  type: customNames.has(name) ? "success" : "primary",
+                },
+                { default: () => name }
+              )
+            ),
+        }
       );
     },
   },
@@ -523,9 +530,69 @@ function openAssign(row) {
   assignVisible.value = true;
 }
 
+function canAddIdentity() {
+  return identityItems.value.length < 3;
+}
+
+function hasSelectedRole(roleId) {
+  return identityItems.value.some((item) => item.role_id === roleId);
+}
+
+function toggleIdentityRole(role) {
+  if (identitySaving.value) {
+    return;
+  }
+  const idx = identityItems.value.findIndex((item) => item.role_id === role.id);
+  if (idx >= 0) {
+    identityItems.value.splice(idx, 1);
+    return;
+  }
+  if (!canAddIdentity()) {
+    message.warning("最多选择 3 个身份标识");
+    return;
+  }
+  identityItems.value.push({ role_id: role.id, name: role.name });
+}
+
+function addCustomIdentity() {
+  if (identitySaving.value) {
+    return;
+  }
+  const name = identityCustomInput.value.trim();
+  if (!name) {
+    message.warning("请输入自定义头衔");
+    return;
+  }
+  if ([...name].length > 20) {
+    message.warning("自定义头衔不能超过 20 个字");
+    return;
+  }
+  if (!canAddIdentity()) {
+    message.warning("最多选择 3 个身份标识");
+    return;
+  }
+  if (identityItems.value.some((item) => item.name === name)) {
+    message.warning("身份标识不能重复");
+    return;
+  }
+  identityItems.value.push({ role_id: 0, name });
+  identityCustomInput.value = "";
+}
+
+function removeIdentityItem(idx) {
+  if (identitySaving.value) {
+    return;
+  }
+  identityItems.value.splice(idx, 1);
+}
+
 function openIdentity(row) {
   identityTarget.value = row;
-  identityValue.value = row.custom_identity || "";
+  identityItems.value = (row.selected_identities || []).map((item) => ({
+    role_id: item.role_id || 0,
+    name: item.name || "",
+  }));
+  identityCustomInput.value = "";
   identityVisible.value = true;
 }
 
@@ -537,7 +604,10 @@ async function submitIdentity() {
   try {
     await updateUserIdentity({
       user_id: identityTarget.value.id,
-      identity: identityValue.value.trim(),
+      identities: identityItems.value.map((item) => ({
+        role_id: item.role_id || 0,
+        name: item.name,
+      })),
     });
     message.success("身份标识已更新");
     identityVisible.value = false;
@@ -787,24 +857,72 @@ onMounted(async () => {
       :mask-closable="false"
     >
       <p class="modal-desc">
-        默认角色身份：{{ identityTarget?.default_identity || "无（普通读者）" }}；当前展示：{{
-          identityTarget?.identity || "无"
+        当前展示：{{
+          identityTarget?.identities?.length
+            ? identityTarget.identities.join("、")
+            : "无（普通读者）"
+        }}；未显式选择时默认展示：{{
+          identityTarget?.default_identities?.length
+            ? identityTarget.default_identities.join("、")
+            : "无"
         }}。
       </p>
-      <label class="identity-field">
-        <span>自定义身份标识</span>
-        <n-input
-          v-model:value="identityValue"
-          maxlength="20"
-          show-count
-          clearable
-          placeholder="留空保存表示恢复默认角色身份"
-          @keyup.enter="submitIdentity"
-        />
-      </label>
       <p class="modal-desc">
-        留空保存即恢复默认角色身份；修改后个人资料、评论区与聊天室会立即显示新身份。
+        按所选顺序最多展示 3 个身份：可从该用户拥有的启用角色中选择，也可手动添加自定义头衔；全部移除后保存即恢复默认角色身份。
       </p>
+      <div class="identity-selected">
+        <span v-if="!identityItems.length" class="page-hint">
+          暂未选择，保存后展示默认角色身份
+        </span>
+        <n-tag
+          v-for="(item, idx) in identityItems"
+          :key="`${item.role_id}-${item.name}-${idx}`"
+          closable
+          :type="item.role_id > 0 ? 'primary' : 'success'"
+          @close="removeIdentityItem(idx)"
+        >
+          {{ item.name }}{{ item.role_id > 0 ? "" : "（自定义）" }}
+        </n-tag>
+      </div>
+      <div class="identity-field">
+        <span>可选角色</span>
+        <n-space :size="6" wrap>
+          <n-button
+            v-for="role in (identityTarget?.roles || []).filter((role) => role.status === 1)"
+            :key="role.id"
+            size="small"
+            :type="hasSelectedRole(role.id) ? 'primary' : 'default'"
+            :secondary="!hasSelectedRole(role.id)"
+            :disabled="!hasSelectedRole(role.id) && !canAddIdentity()"
+            @click="toggleIdentityRole(role)"
+          >
+            {{ role.name }}
+          </n-button>
+          <span
+            v-if="!(identityTarget?.roles || []).some((role) => role.status === 1)"
+            class="page-hint"
+          >
+            该用户暂无启用角色
+          </span>
+        </n-space>
+      </div>
+      <div class="identity-field identity-custom-field">
+        <span>自定义头衔</span>
+        <n-space :size="8" align="center">
+          <n-input
+            v-model:value="identityCustomInput"
+            maxlength="20"
+            show-count
+            clearable
+            placeholder="如：博客站长"
+            style="width: 240px"
+            @keyup.enter="addCustomIdentity"
+          />
+          <n-button size="small" :disabled="!canAddIdentity()" @click="addCustomIdentity">
+            添加
+          </n-button>
+        </n-space>
+      </div>
       <template #footer>
         <n-space justify="end">
           <n-button @click="identityVisible = false">取消</n-button>
@@ -886,5 +1004,18 @@ onMounted(async () => {
   gap: 8px;
   color: #5a435c;
   font-size: 13px;
+}
+
+.identity-selected {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  margin-bottom: 12px;
+}
+
+.identity-custom-field {
+  margin-top: 12px;
 }
 </style>

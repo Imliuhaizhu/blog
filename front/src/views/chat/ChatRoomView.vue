@@ -66,7 +66,7 @@ const myName = computed(() => {
   return truncateRunes(name, 32) || "我";
 });
 const myAvatar = ref("");
-const myIdentity = ref("");
+const myIdentities = ref([]);
 
 // connecting | connected | reconnecting | blocked
 const status = ref("connecting");
@@ -248,6 +248,20 @@ function sanitizeText(raw, maxRunes, fallback = "") {
   const cleaned = raw.replace(/[\u0000-\u001f\u007f]/g, " ").trim();
   if (!cleaned) return fallback;
   return truncateRunes(cleaned, maxRunes);
+}
+
+function sanitizeIdentities(raw) {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set();
+  const list = [];
+  for (const item of raw) {
+    const value = sanitizeText(item, 20, "");
+    if (!value || seen.has(value)) continue;
+    seen.add(value);
+    list.push(value);
+    if (list.length >= 3) break;
+  }
+  return list;
 }
 
 function blockKeyOf(msg) {
@@ -442,9 +456,8 @@ function markPendingFailed(reason) {
 function confirmOwnMessage(msg, patch) {
   if (patch.id !== null) msg.id = patch.id;
   if (patch.createdAt) msg.createdAt = patch.createdAt;
-  if (patch.ipRegion) msg.ipRegion = patch.ipRegion;
   if (patch.avatar) msg.avatar = patch.avatar;
-  if (patch.identity) msg.identity = patch.identity;
+  if (Array.isArray(patch.identities)) msg.identities = patch.identities;
   if (patch.replyToId) {
     msg.replyToId = patch.replyToId;
     msg.replyToUsername = patch.replyToUsername;
@@ -495,14 +508,13 @@ function sendMessage() {
     id: null,
     userId: myId.value,
     username: myName.value,
-    identity: myIdentity.value,
+    identities: myIdentities.value,
     avatar: myAvatar.value,
     content: checked.content,
     replyToId: quote ? quote.id : 0,
     replyToUsername: quote ? quote.username : "",
     replyToContent: quote ? quote.content : "",
     createdAt: new Date().toISOString(),
-    ipRegion: "",
     status: "sending",
     isSelf: true,
     clientMsgId: createClientMsgId(),
@@ -597,11 +609,10 @@ function handleLegacyText(data) {
     id: null,
     userId: 0,
     username: "访客",
-    identity: "",
+    identities: [],
     avatar: "",
     content,
     createdAt: new Date().toISOString(),
-    ipRegion: "",
     status: "sent",
     isSelf: false,
     clientMsgId: "",
@@ -618,10 +629,9 @@ function handleChatEvent(raw) {
   const serverId = toPositiveInt(raw.id);
   const userId = toPositiveInt(raw.user_id) || 0;
   const username = sanitizeText(raw.username, 32, "访客");
-  const identity = sanitizeText(raw.identity, 20, "");
+  const identities = sanitizeIdentities(raw.identities);
   const avatar = sanitizeAvatar(raw.avatar);
   const createdAt = normalizeTime(raw.created_at);
-  const ipRegion = sanitizeText(raw.ip_region, 32, "");
   const replyInfo = replyFieldsFrom(raw);
 
   if (clientMsgId) {
@@ -635,9 +645,8 @@ function handleChatEvent(raw) {
       confirmOwnMessage(pending, {
         id: serverId,
         createdAt,
-        ipRegion,
         avatar,
-        identity,
+        identities,
         ...replyInfo,
       });
       return;
@@ -660,9 +669,8 @@ function handleChatEvent(raw) {
       confirmOwnMessage(pending, {
         id: serverId,
         createdAt,
-        ipRegion,
         avatar,
-        identity,
+        identities,
         ...replyInfo,
       });
       return;
@@ -675,12 +683,11 @@ function handleChatEvent(raw) {
     id: serverId,
     userId,
     username,
-    identity,
+    identities,
     avatar,
     content,
     ...replyInfo,
     createdAt,
-    ipRegion,
     status: "sent",
     isSelf: userId > 0 && userId === myId.value,
     clientMsgId,
@@ -708,12 +715,11 @@ function mergeHistoryMessages(rawList) {
       id: serverId,
       userId,
       username: sanitizeText(raw.username, 32, "访客"),
-      identity: sanitizeText(raw.identity, 20, ""),
+      identities: sanitizeIdentities(raw.identities),
       avatar: sanitizeAvatar(raw.avatar),
       content: checked.content,
       ...replyInfo,
       createdAt: normalizeTime(raw.created_at),
-      ipRegion: sanitizeText(raw.ip_region, 32, ""),
       status: "sent",
       isSelf: userId > 0 && userId === myId.value,
       clientMsgId: sanitizeClientMsgId(raw.client_msg_id),
@@ -748,12 +754,11 @@ function handleSyncEvent(rawList) {
       id: serverId,
       userId,
       username: sanitizeText(raw.username, 32, "访客"),
-      identity: sanitizeText(raw.identity, 20, ""),
+      identities: sanitizeIdentities(raw.identities),
       avatar: sanitizeAvatar(raw.avatar),
       content: checked.content,
       ...replyInfo,
       createdAt: normalizeTime(raw.created_at),
-      ipRegion: sanitizeText(raw.ip_region, 32, ""),
       status: "sent",
       isSelf: userId > 0 && userId === myId.value,
       clientMsgId,
@@ -1166,7 +1171,7 @@ onMounted(() => {
   fetchMyProfile()
     .then((data) => {
       myAvatar.value = sanitizeAvatar(data?.avatar);
-      myIdentity.value = sanitizeText(data?.identity, 20, "");
+      myIdentities.value = sanitizeIdentities(data?.identities);
     })
     .catch(() => {
       // 获取头像失败时保持首字母占位
@@ -1330,11 +1335,8 @@ onBeforeUnmount(() => {
               <div class="msg-main">
                 <div class="msg-meta">
                   <span class="msg-name">{{ msg.username }}</span>
-                  <IdentityBadge :identity="msg.identity" />
+                  <IdentityBadge :identities="msg.identities" />
                   <span v-if="msg.isSelf" class="msg-tag">我</span>
-                  <span v-if="msg.ipRegion" class="msg-region">
-                    {{ msg.ipRegion }}
-                  </span>
                   <time class="msg-time">{{ formatTime(msg.createdAt) }}</time>
                 </div>
                 <div class="msg-bubble">
@@ -1879,14 +1881,6 @@ onBeforeUnmount(() => {
 }
 
 .msg-tag,
-.msg-region {
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: #edf1f5;
-  color: var(--text-secondary);
-  font-size: 11px;
-}
-
 .msg-time {
   color: var(--text-tertiary);
 }
@@ -2545,13 +2539,6 @@ onBeforeUnmount(() => {
 }
 
 .msg-tag,
-.msg-region {
-  border-radius: 4px;
-  border: 1px solid var(--border-strong);
-  background: var(--surface-2);
-  color: var(--text-secondary);
-}
-
 .msg-time {
   color: var(--text-tertiary);
 }

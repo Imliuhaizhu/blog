@@ -16,7 +16,6 @@ const (
 	KeyDailyGlobal        = "cyber_debate.daily_global"
 	KeyMaxConcurrent      = "cyber_debate.max_concurrent"
 	KeyMaxDraftsPerUser   = "cyber_debate.max_drafts_per_user"
-	KeyRequireRealName    = "cyber_debate.require_real_name"
 	KeyDraftRetentionDays = "cyber_debate.draft_retention_days"
 	KeyDebaterPrompt      = "cyber_debate.debater_prompt"
 	KeyJudgePrompt        = "cyber_debate.judge_prompt"
@@ -51,7 +50,6 @@ type Settings struct {
 	DailyGlobal          int
 	MaxConcurrent        int
 	MaxDraftsPerUser     int
-	RequireRealName      bool
 	DraftRetentionDays   int
 	DebaterPrompt        string
 	JudgePrompt          string
@@ -76,7 +74,6 @@ func defaultSettings() Settings {
 		DailyGlobal:          defaultDailyGlobal,
 		MaxConcurrent:        defaultMaxConcurrent,
 		MaxDraftsPerUser:     defaultMaxDraftsPerUser,
-		RequireRealName:      false,
 		DraftRetentionDays:   defaultDraftRetentionDays,
 		DebaterPrompt:        defaultDebaterPrompt,
 		JudgePrompt:          judgeSystemPrompt,
@@ -103,7 +100,6 @@ func LoadSettings() Settings {
 	s.DailyGlobal = dao.ConfigInt(KeyDailyGlobal, s.DailyGlobal, 1, 10000)
 	s.MaxConcurrent = dao.ConfigInt(KeyMaxConcurrent, s.MaxConcurrent, 1, 50)
 	s.MaxDraftsPerUser = dao.ConfigInt(KeyMaxDraftsPerUser, s.MaxDraftsPerUser, 1, 200)
-	s.RequireRealName = dao.ConfigBool(KeyRequireRealName, s.RequireRealName)
 	s.DraftRetentionDays = dao.ConfigInt(KeyDraftRetentionDays, s.DraftRetentionDays, 1, 90)
 	s.DebaterPrompt = dao.ConfigRaw(KeyDebaterPrompt, s.DebaterPrompt)
 	s.JudgePrompt = dao.ConfigRaw(KeyJudgePrompt, s.JudgePrompt)
@@ -131,7 +127,6 @@ func EnsureDefaults() error {
 		{Name: KeyDailyGlobal, Value: strconv.Itoa(s.DailyGlobal), GroupName: ConfigGroup},
 		{Name: KeyMaxConcurrent, Value: strconv.Itoa(s.MaxConcurrent), GroupName: ConfigGroup},
 		{Name: KeyMaxDraftsPerUser, Value: strconv.Itoa(s.MaxDraftsPerUser), GroupName: ConfigGroup},
-		{Name: KeyRequireRealName, Value: strconv.FormatBool(s.RequireRealName), GroupName: ConfigGroup},
 		{Name: KeyDraftRetentionDays, Value: strconv.Itoa(s.DraftRetentionDays), GroupName: ConfigGroup},
 		{Name: KeyDebaterPrompt, Value: s.DebaterPrompt, GroupName: ConfigGroup},
 		{Name: KeyJudgePrompt, Value: s.JudgePrompt, GroupName: ConfigGroup},

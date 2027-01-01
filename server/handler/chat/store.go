@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"log"
-	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -33,19 +32,17 @@ var (
 	ErrUserNotMuted    = errors.New("该用户当前不在禁言中")
 )
 
-// User 是聊天室使用的用户状态快照（来自合并后的 user 表）。
+// User 是聊天室使用的用户状态快照（来自 user、user_identity 表）。
 type User struct {
-	ID             int64
-	Nickname       string
-	Identity       string
-	Avatar         string
-	Role           int32
-	TokenVersion   int
-	RealNameStatus int8
-	MutedUntil     *time.Time
-	BannedForever  bool
-	BannedUntil    *time.Time
-	Deleted        bool
+	ID            int64
+	Nickname      string
+	Identities    []string
+	Avatar        string
+	Role          int32
+	TokenVersion  int
+	MutedUntil    *time.Time
+	BannedForever bool
+	BannedUntil   *time.Time
 }
 
 func (u *User) IsBannedAt(t time.Time) bool {
@@ -75,13 +72,12 @@ type StoredMessage struct {
 	ID              int64
 	UserID          int64
 	Username        string
-	Identity        string
+	Identities      []string
 	Avatar          string
 	Content         string
 	ReplyToID       int64
 	ReplyToUsername string
 	ReplyToContent  string
-	IPRegion        string
 	CreatedAt       time.Time
 	ClientMsgID     string
 }
@@ -118,11 +114,23 @@ func GetReplySnapshot(messageID int64) (*ReplySnapshot, error) {
 	}, nil
 }
 
-// LoadUserState 读取用户及聊天室相关状态（全部来自 user 表）。
+// LoadUserState 读取用户及聊天室相关状态（来自 user、user_auth_state）。
 func LoadUserState(uid int64) (*User, error) {
-	var u model.User
-	err := dao.Db.Select("id, nickname, avatar, real_name_status, muted_until, token_version, banned_forever, banned_until, deleted_at").
-		First(&u, uid).Error
+	var row struct {
+		ID            int64      `gorm:"column:id"`
+		Nickname      string     `gorm:"column:nickname"`
+		Avatar        string     `gorm:"column:avatar"`
+		MutedUntil    *time.Time `gorm:"column:muted_until"`
+		TokenVersion  int        `gorm:"column:token_version"`
+		BannedForever bool       `gorm:"column:banned_forever"`
+		BannedUntil   *time.Time `gorm:"column:banned_until"`
+	}
+	err := dao.Db.Table(model.TableNameUser+" AS u").
+		Select("u.id, u.nickname, u.avatar, u.muted_until, "+
+			"COALESCE(a.token_version, 0) AS token_version, COALESCE(a.banned_forever, 0) AS banned_forever, a.banned_until").
+		Joins("LEFT JOIN user_auth_state AS a ON a.user_id = u.id").
+		Where("u.id = ?", uid).
+		Take(&row).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrUserNotFound
@@ -131,22 +139,19 @@ func LoadUserState(uid int64) (*User, error) {
 	}
 
 	role := int32(0)
-	if rbac.IsAdminUser(u.ID) {
+	if rbac.IsAdminUser(row.ID) {
 		role = 1
 	}
-	deleted := u.DeletedAt != nil && !u.DeletedAt.IsZero()
 	user := &User{
-		ID:             u.ID,
-		Nickname:       u.Nickname,
-		Identity:       rbac.LoadDisplayIdentity(u.ID),
-		Avatar:         u.Avatar,
-		Role:           role,
-		TokenVersion:   u.TokenVersion,
-		RealNameStatus: u.RealNameStatus,
-		MutedUntil:     u.MutedUntil,
-		BannedForever:  u.BannedForever,
-		BannedUntil:    u.BannedUntil,
-		Deleted:        deleted,
+		ID:            row.ID,
+		Nickname:      row.Nickname,
+		Identities:    rbac.LoadDisplayIdentity(row.ID),
+		Avatar:        row.Avatar,
+		Role:          role,
+		TokenVersion:  row.TokenVersion,
+		MutedUntil:    row.MutedUntil,
+		BannedForever: row.BannedForever,
+		BannedUntil:   row.BannedUntil,
 	}
 	return user, nil
 }
@@ -203,7 +208,7 @@ func RecordModeration(userID int64, messageID *int64, source, action, detail str
 }
 
 // SaveMessage 落库一条消息。duplicate=true 表示同一用户重复的 client_msg_id，按重发忽略。
-func SaveMessage(user *User, clientMsgID, content, ipRegion string, reply *ReplySnapshot) (StoredMessage, bool, error) {
+func SaveMessage(user *User, clientMsgID, content string, reply *ReplySnapshot) (StoredMessage, bool, error) {
 	if clientMsgID != "" {
 		var existing model.ChatMessage
 		err := dao.Db.Select("id").Where("user_id = ? AND client_msg_id = ?", user.ID, clientMsgID).First(&existing).Error
@@ -225,8 +230,6 @@ func SaveMessage(user *User, clientMsgID, content, ipRegion string, reply *Reply
 		ClientMsgID: clientIDPtr,
 		Content:     content,
 		Status:      model.ChatMessageStatusNormal,
-		IPRegion:    ipRegion,
-		Reports:     "[]",
 		CreatedAt:   time.Now(),
 	}
 	if reply != nil {
@@ -245,13 +248,12 @@ func SaveMessage(user *User, clientMsgID, content, ipRegion string, reply *Reply
 		ID:              record.ID,
 		UserID:          user.ID,
 		Username:        user.Nickname,
-		Identity:        user.Identity,
+		Identities:      user.Identities,
 		Avatar:          user.Avatar,
 		Content:         record.Content,
 		ReplyToID:       record.ReplyToID,
 		ReplyToUsername: record.ReplyToUser,
 		ReplyToContent:  record.ReplyToText,
-		IPRegion:        record.IPRegion,
 		CreatedAt:       record.CreatedAt,
 	}, false, nil
 }
@@ -265,7 +267,6 @@ type messageRow struct {
 	ReplyToID       int64     `gorm:"column:reply_to_id"`
 	ReplyToUsername string    `gorm:"column:reply_to_username"`
 	ReplyToContent  string    `gorm:"column:reply_to_content"`
-	IPRegion        string    `gorm:"column:ip_region"`
 	CreatedAt       time.Time `gorm:"column:created_at"`
 }
 
@@ -274,7 +275,7 @@ func queryMessages(baseQuery func(*gorm.DB) *gorm.DB, order string, limit int) (
 	query := dao.Db.Table("chat_messages AS m").
 		Select("m.id, m.user_id, COALESCE(NULLIF(u.nickname, ''), '已注销用户') AS username, "+
 			"COALESCE(u.avatar, '') AS avatar, m.content, "+
-			"m.reply_to_id, m.reply_to_username, m.reply_to_content, m.ip_region, m.created_at").
+			"m.reply_to_id, m.reply_to_username, m.reply_to_content, m.created_at").
 		Joins("LEFT JOIN `user` AS u ON u.id = m.user_id").
 		Where("m.status = ?", model.ChatMessageStatusNormal)
 	query = baseQuery(query)
@@ -292,13 +293,12 @@ func queryMessages(baseQuery func(*gorm.DB) *gorm.DB, order string, limit int) (
 			ID:              row.ID,
 			UserID:          row.UserID,
 			Username:        row.Username,
-			Identity:        identities[row.UserID].Final,
+			Identities:      identities[row.UserID].Final,
 			Avatar:          row.Avatar,
 			Content:         row.Content,
 			ReplyToID:       row.ReplyToID,
 			ReplyToUsername: row.ReplyToUsername,
 			ReplyToContent:  row.ReplyToContent,
-			IPRegion:        row.IPRegion,
 			CreatedAt:       row.CreatedAt,
 		})
 	}
@@ -381,14 +381,13 @@ func RecallMessage(messageID, userID int64) error {
 	return nil
 }
 
-// CreateReport 在消息行的 reports JSON 中追加一条举报记录并返回举报 ID。
+// CreateReport 新增一条举报工单并返回工单 ID。
+// 重复举报由 (message_id, reporter_id) 唯一键兜底，不再锁消息行改写 JSON。
 func CreateReport(messageID, reporterID int64, reason string) (int64, error) {
-	var reportID int64
+	var report model.ChatReport
 	err := dao.Db.Transaction(func(tx *gorm.DB) error {
 		var msg model.ChatMessage
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id, user_id, status, reports").
-			First(&msg, messageID).Error; err != nil {
+		if err := tx.Select("id, user_id, status").First(&msg, messageID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrMessageNotFound
 			}
@@ -400,81 +399,74 @@ func CreateReport(messageID, reporterID int64, reason string) (int64, error) {
 		if msg.UserID == reporterID {
 			return ErrSelfReport
 		}
-		reports := msg.ReportList()
-		for _, item := range reports {
-			if item.ReporterID == reporterID {
-				return ErrDuplicateReport
-			}
-		}
-		reportID = messageID*1000 + int64(len(reports)+1)
-		reports = append(reports, model.ChatReportEntry{
-			ID:         reportID,
+		report = model.ChatReport{
+			MessageID:  messageID,
 			ReporterID: reporterID,
 			Reason:     reason,
 			Status:     model.ChatReportStatusPending,
-			CreatedAt:  time.Now(),
-		})
-		return tx.Model(&model.ChatMessage{}).
-			Where("id = ?", messageID).
-			UpdateColumn("reports", model.EncodeReports(reports)).Error
+		}
+		if err := tx.Create(&report).Error; err != nil {
+			if isDuplicateErr(err) {
+				return ErrDuplicateReport
+			}
+			return err
+		}
+		return nil
 	})
 	if err != nil {
 		return 0, err
 	}
-	return reportID, nil
+	return report.ID, nil
 }
 
+// ListReports 按状态筛选举报工单，按举报时间倒序分页返回，筛选、排序与分页都在数据库完成。
 func ListReports(status int8, limit int) ([]api.ReportItem, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	var rows []struct {
-		ID              int64  `gorm:"column:id"`
-		UserID          int64  `gorm:"column:user_id"`
-		Content         string `gorm:"column:content"`
-		Status          int8   `gorm:"column:status"`
-		Reports         string `gorm:"column:reports"`
-		MessageUsername string `gorm:"column:message_username"`
+		ID              int64      `gorm:"column:id"`
+		MessageID       int64      `gorm:"column:message_id"`
+		ReporterID      int64      `gorm:"column:reporter_id"`
+		Reason          string     `gorm:"column:reason"`
+		Status          int8       `gorm:"column:status"`
+		HandledBy       *int64     `gorm:"column:handled_by"`
+		HandledAt       *time.Time `gorm:"column:handled_at"`
+		CreatedAt       time.Time  `gorm:"column:created_at"`
+		MessageContent  string     `gorm:"column:message_content"`
+		MessageUsername string     `gorm:"column:message_username"`
+		MessageStatus   int8       `gorm:"column:message_status"`
+		MessageUserID   int64      `gorm:"column:message_user_id"`
 	}
-	if err := dao.Db.Table("chat_messages AS m").
-		Select("m.id, m.user_id, m.content, m.status, m.reports, " +
-			"COALESCE(NULLIF(u.nickname, ''), '已注销用户') AS message_username").
-		Joins("LEFT JOIN `user` AS u ON u.id = m.user_id").
-		Where("m.reports IS NOT NULL AND m.reports <> '' AND m.reports <> '[]'").
-		Scan(&rows).Error; err != nil {
+	query := dao.Db.Table(model.TableNameChatReport + " AS r").
+		Select("r.id, r.message_id, r.reporter_id, r.reason, r.status, r.handled_by, r.handled_at, r.created_at, " +
+			"m.content AS message_content, " +
+			"COALESCE(NULLIF(u.nickname, ''), '已注销用户') AS message_username, " +
+			"m.status AS message_status, m.user_id AS message_user_id").
+		Joins("JOIN chat_messages AS m ON m.id = r.message_id").
+		Joins("LEFT JOIN `user` AS u ON u.id = m.user_id")
+	if status >= 0 {
+		query = query.Where("r.status = ?", status)
+	}
+	if err := query.Order("r.created_at DESC, r.id DESC").Limit(limit).Scan(&rows).Error; err != nil {
 		return nil, err
 	}
-	items := make([]api.ReportItem, 0)
+	items := make([]api.ReportItem, 0, len(rows))
 	for _, row := range rows {
-		msg := model.ChatMessage{Reports: row.Reports}
-		for _, entry := range msg.ReportList() {
-			if status >= 0 && entry.Status != status {
-				continue
-			}
-			items = append(items, api.ReportItem{
-				ID:              entry.ID,
-				MessageID:       row.ID,
-				ReporterID:      entry.ReporterID,
-				Reason:          entry.Reason,
-				Status:          entry.Status,
-				HandledBy:       entry.HandledBy,
-				HandledAt:       entry.HandledAt,
-				CreatedAt:       entry.CreatedAt,
-				MessageContent:  row.Content,
-				MessageUsername: row.MessageUsername,
-				MessageStatus:   row.Status,
-				MessageUserID:   row.UserID,
-			})
-		}
-	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].CreatedAt.Equal(items[j].CreatedAt) {
-			return items[i].ID > items[j].ID
-		}
-		return items[i].CreatedAt.After(items[j].CreatedAt)
-	})
-	if len(items) > limit {
-		items = items[:limit]
+		items = append(items, api.ReportItem{
+			ID:              row.ID,
+			MessageID:       row.MessageID,
+			ReporterID:      row.ReporterID,
+			Reason:          row.Reason,
+			Status:          row.Status,
+			HandledBy:       row.HandledBy,
+			HandledAt:       row.HandledAt,
+			CreatedAt:       row.CreatedAt,
+			MessageContent:  row.MessageContent,
+			MessageUsername: row.MessageUsername,
+			MessageStatus:   row.MessageStatus,
+			MessageUserID:   row.MessageUserID,
+		})
 	}
 	return items, nil
 }
@@ -588,10 +580,11 @@ func ListBannedUsers(limit int) ([]api.BannedUserItem, error) {
 	}
 	items := make([]api.BannedUserItem, 0)
 	now := time.Now()
-	err := dao.Db.Model(&model.User{}).
-		Select("id AS user_id, COALESCE(NULLIF(nickname, ''), '已注销用户') AS username, banned_forever, banned_until, banned_at, ban_reason").
-		Where("banned_forever = ? OR (banned_until IS NOT NULL AND banned_until > ?)", true, now).
-		Order("banned_at DESC, id DESC").
+	err := dao.Db.Table(model.TableNameUser+" AS u").
+		Select("u.id AS user_id, COALESCE(NULLIF(u.nickname, ''), '已注销用户') AS username, a.banned_forever, a.banned_until, a.banned_at, a.ban_reason").
+		Joins("JOIN user_auth_state AS a ON a.user_id = u.id").
+		Where("a.banned_forever = ? OR (a.banned_until IS NOT NULL AND a.banned_until > ?)", true, now).
+		Order("a.banned_at DESC, u.id DESC").
 		Limit(limit).
 		Scan(&items).Error
 	if err != nil {
@@ -789,50 +782,48 @@ type ReportHandleResult struct {
 }
 
 // HandleReport 处理举报工单：delete 删除消息，mute 禁言被举报人，dismiss 驳回。
-// 消息、用户状态与举报记录在同一事务内更新，避免出现消息已删但工单仍待处理的不一致。
+// 工单状态、消息状态与用户禁言状态在同一事务内更新，避免出现消息已删但工单仍待处理的不一致。
 func HandleReport(reportID, adminID int64, action string, minutes int, ip string) (*ReportHandleResult, error) {
-	messageID := reportID / 1000
-	if messageID <= 0 {
-		return nil, ErrReportNotFound
-	}
-
 	result := &ReportHandleResult{ReportID: reportID, Action: action}
 	now := time.Now()
-	var messageUserID int64
+	var messageID, messageUserID int64
 	var mutedUntil time.Time
 
 	err := dao.Db.Transaction(func(tx *gorm.DB) error {
-		var msg model.ChatMessage
+		// 锁住工单行，防止两个管理员同时处理同一张工单。
+		var report model.ChatReport
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Select("id, user_id, status, reports").
-			First(&msg, messageID).Error; err != nil {
+			First(&report, reportID).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrReportNotFound
 			}
 			return err
 		}
-		reports := msg.ReportList()
-		idx := -1
-		for i := range reports {
-			if reports[i].ID == reportID {
-				idx = i
-				break
-			}
-		}
-		if idx < 0 {
-			return ErrReportNotFound
-		}
-		if reports[idx].Status != model.ChatReportStatusPending {
+		if report.Status != model.ChatReportStatusPending {
 			return ErrReportHandled
+		}
+		messageID = report.MessageID
+
+		var msg model.ChatMessage
+		if err := tx.Select("id, user_id, status").First(&msg, messageID).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrReportNotFound
+			}
+			return err
 		}
 		messageUserID = msg.UserID
 
 		nextStatus := model.ChatReportStatusHandled
-		messageStatus := msg.Status
 		switch action {
 		case "delete":
-			messageStatus = model.ChatMessageStatusDeleted
 			result.DeletedMessageID = messageID
+			if msg.Status != model.ChatMessageStatusDeleted {
+				if err := tx.Model(&model.ChatMessage{}).
+					Where("id = ?", messageID).
+					Update("status", model.ChatMessageStatusDeleted).Error; err != nil {
+					return err
+				}
+			}
 		case "mute":
 			if rbac.IsAdminUser(msg.UserID) {
 				return ErrTargetAdmin
@@ -856,14 +847,13 @@ func HandleReport(reportID, adminID int64, action string, minutes int, ip string
 			return fmt.Errorf("不支持的处置动作")
 		}
 
-		reports[idx].Status = nextStatus
-		reports[idx].HandledBy = &adminID
-		reports[idx].HandledAt = &now
-		updates := map[string]any{
-			"reports": model.EncodeReports(reports),
-			"status":  messageStatus,
-		}
-		return tx.Model(&model.ChatMessage{}).Where("id = ?", messageID).UpdateColumns(updates).Error
+		return tx.Model(&model.ChatReport{}).
+			Where("id = ?", reportID).
+			UpdateColumns(map[string]any{
+				"status":     nextStatus,
+				"handled_by": adminID,
+				"handled_at": now,
+			}).Error
 	})
 	if err != nil {
 		return nil, err
@@ -975,7 +965,7 @@ func ListAdminMessages(keyword string, status int8, userID int64, page, pageSize
 	}
 	items := make([]api.AdminMessageItem, 0)
 	err := build().
-		Select("m.id, m.user_id, COALESCE(NULLIF(u.nickname, ''), '已注销用户') AS username, m.content, m.status, m.ip_region, m.created_at").
+		Select("m.id, m.user_id, COALESCE(NULLIF(u.nickname, ''), '已注销用户') AS username, m.content, m.status, m.created_at").
 		Order("m.id DESC").
 		Offset((page - 1) * pageSize).
 		Limit(pageSize).
@@ -1014,7 +1004,9 @@ func GetChatStats() (*ChatStats, error) {
 		{&stats.NormalMessages, &model.ChatMessage{}, "status = ?", []any{model.ChatMessageStatusNormal}},
 		{&stats.DeletedMessages, &model.ChatMessage{}, "status = ?", []any{model.ChatMessageStatusDeleted}},
 		{&stats.MutedUsers, &model.User{}, "muted_until IS NOT NULL AND muted_until > ?", []any{now}},
-		{&stats.BannedUsers, &model.User{}, "banned_forever = ? OR (banned_until IS NOT NULL AND banned_until > ?)", []any{true, now}},
+		{&stats.BannedUsers, &model.UserAuthState{}, "banned_forever = ? OR (banned_until IS NOT NULL AND banned_until > ?)", []any{true, now}},
+		{&stats.TotalReports, &model.ChatReport{}, "", nil},
+		{&stats.PendingReports, &model.ChatReport{}, "status = ?", []any{model.ChatReportStatusPending}},
 	}
 	for _, query := range queries {
 		db := dao.Db.Model(query.model)
@@ -1023,23 +1015,6 @@ func GetChatStats() (*ChatStats, error) {
 		}
 		if err := db.Count(query.dest).Error; err != nil {
 			return nil, err
-		}
-	}
-
-	// 举报统计：举报记录内嵌在消息 JSON 中，读出后逐条计数。
-	var messages []model.ChatMessage
-	if err := dao.Db.Model(&model.ChatMessage{}).
-		Select("reports").
-		Where("reports IS NOT NULL AND reports <> '' AND reports <> '[]'").
-		Find(&messages).Error; err != nil {
-		return nil, err
-	}
-	for _, msg := range messages {
-		for _, entry := range msg.ReportList() {
-			stats.TotalReports++
-			if entry.Status == model.ChatReportStatusPending {
-				stats.PendingReports++
-			}
 		}
 	}
 	return stats, nil

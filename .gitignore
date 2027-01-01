@@ -49,3 +49,6 @@ Thumbs.db
 
 # ===== 运行时上传文件 =====
 server/uploads/
+
+# ===== 数据库备份 =====
+backups/
