@@ -138,6 +138,37 @@ func IncrementTokenVersion(uid int64) error {
 	return nil
 }
 
+// RotateTokenVersion 原子递增并返回新的令牌版本，用于登录时实现同一账号全局单端登录：
+// 每次成功登录都会产生唯一的新版本号，旧设备携带的旧版本 JWT 随即失效。
+// 事务内完成“更新 + 读取”，SQLite（BEGIN IMMEDIATE）下并发登录也会被串行化，各自拿到不同的版本号。
+func RotateTokenVersion(uid int64) (int, error) {
+	var version int
+	err := dao.Db.Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&model.UserAuthState{}).Where("user_id = ?", uid).UpdateColumns(map[string]any{
+			"token_version": gorm.Expr("token_version + 1"),
+			"updated_at":    time.Now(),
+		})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			// 兼容缺少安全状态记录的历史账号：首次登录时补建记录并从版本 1 开始。
+			if err := tx.Create(&model.UserAuthState{UserID: uid, TokenVersion: 1}).Error; err != nil {
+				return err
+			}
+			version = 1
+			return nil
+		}
+		return tx.Model(&model.UserAuthState{}).Where("user_id = ?", uid).
+			Select("token_version").Scan(&version).Error
+	})
+	if err != nil {
+		return 0, err
+	}
+	Invalidate(uid)
+	return version, nil
+}
+
 // Ban 写入封禁状态并递增 token_version，使旧 JWT 立即失效。
 func Ban(uid int64, permanent bool, until *time.Time, reason string, now time.Time) error {
 	updates := map[string]any{

@@ -9,6 +9,7 @@ import (
 	"blog/dao/model"
 	"blog/handler/chat"
 	"blog/helper"
+	"log"
 	"net/http"
 	"regexp"
 	"strings"
@@ -69,6 +70,18 @@ func (handler) Login(c *gin.Context) {
 		return
 	}
 
+	// 同一账号全局只允许一个有效登录：每次登录成功都轮换令牌版本，
+	// 旧设备持有的旧 JWT 立即失效，并主动断开该账号已有的聊天室 WebSocket 连接。
+	newVer, err := authstate.RotateTokenVersion(u.ID)
+	if err != nil {
+		log.Printf("轮换登录令牌版本失败 user_id=%d: %v", u.ID, err)
+		helper.Error(c, 1, "登录失败，请稍后重试")
+		return
+	}
+	if service := chat.Default(); service != nil {
+		service.KickUser(u.ID, chat.CloseCodeSessionInvalid, "账号已在其他设备登录")
+	}
+
 	jwtSecret := config.GetJWTSecret()
 	expireHours := JWTExpireHours()
 	now := time.Now()
@@ -79,7 +92,7 @@ func (handler) Login(c *gin.Context) {
 	}
 	claims := auth.Claims{
 		UID:       u.ID,
-		Ver:       currentVer,
+		Ver:       newVer,
 		ExpiresAt: jwt.NewNumericDate(now.Add(time.Duration(expireHours) * time.Hour)),
 		IssuedAt:  jwt.NewNumericDate(now),
 	}
