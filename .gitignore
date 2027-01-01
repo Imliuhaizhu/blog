@@ -47,6 +47,9 @@ server/web/dist/*
 .vscode/
 *.iml
 
+# ===== 本地工具目录 =====
+.workbuddy/
+
 # ===== 日志与系统文件 =====
 *.log
 .DS_Store
