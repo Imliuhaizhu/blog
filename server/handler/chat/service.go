@@ -21,10 +21,9 @@ const (
 
 // Service 组合 Hub、限流器与配置，是聊天室的核心服务对象。
 type Service struct {
-	hub            *Hub
-	limiter        *UserLimiter
-	connLimiter    *ConnLimiter
-	allowedOrigins map[string]struct{}
+	hub         *Hub
+	limiter     *UserLimiter
+	connLimiter *ConnLimiter
 }
 
 var (
@@ -58,18 +57,10 @@ func Shutdown(ctx context.Context) {
 
 func NewService() *Service {
 	settings := LoadSettings()
-	origins := make(map[string]struct{}, len(settings.AllowedOrigins))
-	for _, origin := range settings.AllowedOrigins {
-		normalized := normalizeOrigin(origin)
-		if normalized != "" {
-			origins[normalized] = struct{}{}
-		}
-	}
 	return &Service{
-		hub:            NewHub(),
-		limiter:        NewUserLimiter(settings.RatePerSecond, settings.RateBurst),
-		connLimiter:    NewConnLimiter(settings.MaxConnectionsPerIP),
-		allowedOrigins: origins,
+		hub:         NewHub(),
+		limiter:     NewUserLimiter(settings.RatePerSecond, settings.RateBurst),
+		connLimiter: NewConnLimiter(settings.MaxConnectionsPerIP),
 	}
 }
 
@@ -78,12 +69,18 @@ func normalizeOrigin(origin string) string {
 }
 
 // OriginAllowed 校验 WebSocket 握手的 Origin；无 Origin 的非浏览器客户端放行。
+// 每次握手实时读取 chat.allowed_origins 配置，后台修改白名单后无需重启服务即可生效。
 func (s *Service) OriginAllowed(origin string) bool {
-	if strings.TrimSpace(origin) == "" {
+	normalized := normalizeOrigin(origin)
+	if normalized == "" {
 		return true
 	}
-	_, ok := s.allowedOrigins[normalizeOrigin(origin)]
-	return ok
+	for _, allowed := range LoadSettings().AllowedOrigins {
+		if normalizeOrigin(allowed) == normalized {
+			return true
+		}
+	}
+	return false
 }
 
 func (s *Service) AllowConnection(ip string) bool {

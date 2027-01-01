@@ -5,6 +5,7 @@ import (
 	"blog/dao/auth"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -12,6 +13,20 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/gorilla/websocket"
 )
+
+// sameHostOrigin 判断握手 Origin 与当前请求 Host 的主机部分（含端口）是否一致，
+// 保证前后端同源部署时（IP 或任意域名）页面总能建立 WebSocket，不依赖白名单里预置生产域名。
+func sameHostOrigin(host, origin string) bool {
+	origin = strings.TrimSpace(origin)
+	if origin == "" {
+		return false
+	}
+	parsed, err := url.Parse(origin)
+	if err != nil || parsed.Host == "" {
+		return false
+	}
+	return strings.EqualFold(parsed.Host, strings.TrimSpace(host))
+}
 
 var upgrader = websocket.Upgrader{
 	ReadBufferSize:  1024,
@@ -22,7 +37,8 @@ var upgrader = websocket.Upgrader{
 		if service == nil {
 			return false
 		}
-		return service.OriginAllowed(r.Header.Get("Origin"))
+		origin := r.Header.Get("Origin")
+		return service.OriginAllowed(origin) || sameHostOrigin(r.Host, origin)
 	},
 }
 
