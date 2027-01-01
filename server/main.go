@@ -48,10 +48,13 @@ func main() {
 	}
 }
 
+const appVersion = "1.0.0"
+
 // newCommand 构建命令行入口：http 启动服务，export/import 导出导入 SQL，create-admin 创建后台用户。
 func newCommand() *cli.Command {
 	return &cli.Command{
 		Name:        "blog-server",
+		Version:     appVersion,
 		Usage:       "博客系统服务端",
 		Description: "使用 http 启动 HTTP 服务；export/import 导出或导入 SQL 文件；create-admin 创建后台用户（默认超级管理员）。",
 		Commands: []*cli.Command{
