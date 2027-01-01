@@ -57,21 +57,29 @@ go run . http
 - SQLite 默认文件为 `server/data/blog.db`（`DB_PATH` 配置），启用 WAL 模式，`-wal`、`-shm` 文件不要手动删除。
 - 健康检查：`curl http://127.0.0.1:8008/healthz`。
 
-### 2. 创建管理员
+### 2. 创建管理员 / 后台用户
 
 ```bash
 cd server
 go run . create-admin
 ```
 
-按提示输入邮箱和密码（不回显），或使用参数：
+按提示输入邮箱和密码（不回显）。不传角色参数时默认创建超级管理员；也可以通过 `--role` / `-r` 指定一个或多个已启用的角色（角色编码或角色名称，可逗号分隔或重复传参）创建普通后台用户：
 
 ```bash
+# 超级管理员（默认绑定 admin 角色）
 go run . create-admin -e admin@example.com -p '你的强密码' -n 站点管理员
+
+# 普通后台用户：按角色编码或名称指定
+go run . create-admin -e reviewer@example.com -p '你的强密码' --role 评论审核员
+go run . create-admin -e writer@example.com -p '你的强密码' -n 小编 -r custom_1,custom_2
+go run . create-admin -e editor@example.com -p '你的强密码' -r 文章写手 -r 聊天室房管
 ```
 
-- 新账号自动绑定内置 `admin` 角色，密码与前台注册/登录采用相同哈希方式。
-- 邮箱已存在时会报错，不会修改已有账号。
+- 不传 `--role`：绑定内置 `admin` 角色，默认昵称“超级管理员”。
+- 指定非管理员角色：只绑定指定角色，默认昵称“后台用户”；能访问哪些后台菜单和接口由角色权限决定，可在后台「角色权限」中调整授权。
+- `--role` 支持角色编码、角色名称或角色 ID；角色不存在或已停用会报错。
+- 密码与前台注册/登录采用相同哈希方式；邮箱已存在时会报错，不会修改已有账号。
 
 ### 3. 本地免 SMTP 验证码（可选）
 
@@ -180,7 +188,7 @@ curl http://127.0.0.1:8008/healthz
 | `http` | 启动 HTTP 服务（页面 + API + WebSocket） |
 | `export [-o 文件] [--schema-only\|-s]` | 导出 SQL 文件：默认表结构 + 全部数据；`--schema-only` 只导出空表结构 |
 | `import -i <文件.sql>` | 停止服务后执行 SQL 文件重建 SQLite 库，覆盖前自动备份原库 |
-| `create-admin [-e 邮箱] [-p 密码] [-n 昵称]` | 创建超级管理员账号 |
+| `create-admin [-e 邮箱] [-p 密码] [-n 昵称] [-r 角色]...` | 创建后台用户；不传 `--role` 默认超级管理员，可指定一个或多个角色 |
 
 ### 导出 / 导入
 

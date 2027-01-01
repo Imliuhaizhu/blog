@@ -4,6 +4,7 @@ package main
 import (
 	"blog/config"
 	"blog/dao"
+	"blog/dao/model"
 	"blog/handler/account"
 	"blog/handler/article"
 	"blog/handler/chat"
@@ -47,12 +48,12 @@ func main() {
 	}
 }
 
-// newCommand 构建命令行入口：http 启动服务，export/import 导出导入 SQL，create-admin 创建超级管理员。
+// newCommand 构建命令行入口：http 启动服务，export/import 导出导入 SQL，create-admin 创建后台用户。
 func newCommand() *cli.Command {
 	return &cli.Command{
 		Name:        "blog-server",
 		Usage:       "博客系统服务端",
-		Description: "使用 http 启动 HTTP 服务；export/import 导出或导入 SQL 文件；create-admin 创建超级管理员。",
+		Description: "使用 http 启动 HTTP 服务；export/import 导出或导入 SQL 文件；create-admin 创建后台用户（默认超级管理员）。",
 		Commands: []*cli.Command{
 			{
 				Name:      "http",
@@ -103,27 +104,33 @@ func newCommand() *cli.Command {
 			},
 			{
 				Name:      "create-admin",
-				Usage:     "创建超级管理员账号",
-				UsageText: "blog-server create-admin [-e <邮箱>] [-p <密码>] [-n <昵称>]",
-				Description: "创建一个新的超级管理员账号并绑定内置 admin 角色。\n" +
+				Usage:     "创建后台用户（默认超级管理员）",
+				UsageText: "blog-server create-admin [-e <邮箱>] [-p <密码>] [-n <昵称>] [-r <角色>]...",
+				Description: "创建一个后台用户并绑定角色。\n" +
+					"不传 --role 时默认绑定内置 admin 超级管理员角色；可用 --role/-r 指定一个或多个已启用角色（角色编码或名称，支持逗号分隔或重复传参）。\n" +
 					"未通过参数提供的邮箱和密码会以交互方式询问；密码输入时不会回显，且需要再次确认。\n" +
 					"建议交互输入密码，避免 --password 留在命令历史中。",
 				Flags: []cli.Flag{
 					&cli.StringFlag{
 						Name:    "email",
 						Aliases: []string{"e"},
-						Usage:   "超级管理员邮箱（不传则交互输入）",
+						Usage:   "用户邮箱（不传则交互输入）",
 					},
 					&cli.StringFlag{
 						Name:        "password",
 						Aliases:     []string{"p"},
-						Usage:       "超级管理员密码，6~64 个字符（不传则交互输入）",
+						Usage:       "密码，6~64 个字符（不传则交互输入）",
 						HideDefault: true,
 					},
 					&cli.StringFlag{
 						Name:    "nickname",
 						Aliases: []string{"n"},
-						Usage:   "昵称，默认“超级管理员”",
+						Usage:   "昵称，默认“超级管理员”（非管理员角色默认“后台用户”）",
+					},
+					&cli.StringSliceFlag{
+						Name:    "role",
+						Aliases: []string{"r"},
+						Usage:   "后台角色编码或名称，可逗号分隔或重复指定；不传默认超级管理员 admin",
 					},
 				},
 				Action: runCreateAdmin,
@@ -315,15 +322,16 @@ func runImport(_ context.Context, cmd *cli.Command) error {
 	return nil
 }
 
-// runCreateAdmin 创建超级管理员账号；邮箱和密码可在参数中提供，也可交互输入（密码不回显）。
+// runCreateAdmin 创建后台用户；不传 --role 时默认创建超级管理员，邮箱和密码可交互输入（密码不回显）。
 func runCreateAdmin(_ context.Context, cmd *cli.Command) error {
 	email := strings.TrimSpace(cmd.String("email"))
 	password := cmd.String("password")
 	nickname := strings.TrimSpace(cmd.String("nickname"))
+	roleSelectors := cmd.StringSlice("role")
 	reader := bufio.NewReader(os.Stdin)
 
 	if email == "" {
-		value, err := promptLine(reader, "请输入超级管理员邮箱: ")
+		value, err := promptLine(reader, "请输入用户邮箱: ")
 		if err != nil {
 			return fmt.Errorf("读取邮箱失败: %w", err)
 		}
@@ -333,7 +341,7 @@ func runCreateAdmin(_ context.Context, cmd *cli.Command) error {
 		}
 	}
 	if password == "" {
-		value, err := promptPassword(reader, "请输入超级管理员密码（至少 6 位）: ")
+		value, err := promptPassword(reader, "请输入密码（至少 6 位）: ")
 		if err != nil {
 			return fmt.Errorf("读取密码失败: %w", err)
 		}
@@ -353,14 +361,27 @@ func runCreateAdmin(_ context.Context, cmd *cli.Command) error {
 	if err := initDatabase(); err != nil {
 		return err
 	}
-	user, err := account.CreateSuperAdmin(email, password, nickname)
+	user, roles, err := account.CreateBackendUser(email, password, nickname, roleSelectors)
 	if err != nil {
 		return err
 	}
-	fmt.Printf("超级管理员创建成功：\n")
+	isSuperAdmin := false
+	roleNames := make([]string, 0, len(roles))
+	for _, role := range roles {
+		if role.Code == model.AdminRoleCode {
+			isSuperAdmin = true
+		}
+		roleNames = append(roleNames, role.Name)
+	}
+	if isSuperAdmin {
+		fmt.Printf("超级管理员创建成功：\n")
+	} else {
+		fmt.Printf("后台用户创建成功：\n")
+	}
 	fmt.Printf("  账号 ID：%d\n", user.ID)
 	fmt.Printf("  邮箱：%s\n", strings.ToLower(strings.TrimSpace(email)))
 	fmt.Printf("  昵称：%s\n", user.Nickname)
+	fmt.Printf("  角色：%s\n", strings.Join(roleNames, "、"))
 	return nil
 }
 
