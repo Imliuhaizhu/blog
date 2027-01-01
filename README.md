@@ -151,6 +151,7 @@ GOOS=linux GOARCH=amd64 ./build.sh
 | --- | --- |
 | `DB_PATH` | SQLite 文件路径，默认 `./data/blog.db` |
 | `SERVER_HOST` / `SERVER_PORT` | 监听地址与端口；直接对外访问设 `0.0.0.0`，默认 `127.0.0.1:8008` |
+| `PUBLIC_BASE_URL` | 站点对外访问地址（如 `http://120.79.138.168`），用于首次初始化 `site.frontend_url`、CORS 与聊天室 WS Origin 白名单的默认值；本地开发留空即可 |
 | `JWT_SECRET` | 至少 32 字节随机字符串 |
 | `DATA_ENCRYPTION_KEY` | Base64 编码的 16/24/32 字节密钥，必须备份，丢失后邮箱密文无法解密 |
 | `DB_LOG_LEVEL` | `silent` / `error` / `warn`（默认）/ `info` |
@@ -187,7 +188,7 @@ curl http://127.0.0.1:8008/healthz
 
 - 浏览器直接访问 `http://服务器地址:8008`，前端页面与 `/api`、`/ws`、`/uploads` 均由同一个 Go 端口提供。
 - 防火墙放行后端监听端口（默认 `8008`），SQLite 数据在 `data/` 目录，无需开放数据库端口。
-- 首次上线后通过后台「站点配置」（`/admin/configs`）修改站点标题、`site.frontend_url`、WS Origin 白名单 `chat.allowed_origins`、SMTP、AI 配置等；生产环境将 `email.dev_mode` 设为 `false`。
+- 首次上线后通过后台「站点配置」（`/admin/configs`）修改站点标题、`site.frontend_url`、WS Origin 白名单 `chat.allowed_origins`、SMTP、AI 配置等；生产环境将 `email.dev_mode` 设为 `false`。首次建库前在 `.env` 配置好 `PUBLIC_BASE_URL`，上述地址类默认配置会自动初始化为线上地址；已存在的配置项不会被重新初始化，需在后台手动修改。
 - 公共网络部署建议使用 HTTPS/WSS；若置于反向代理后，再配置 `TRUSTED_PROXIES` 与相应 CORS/Origin 白名单。
 
 ## 命令行

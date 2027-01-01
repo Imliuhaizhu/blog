@@ -1,6 +1,7 @@
 package chat
 
 import (
+	appconfig "blog/config"
 	"blog/dao"
 	"blog/dao/model"
 	"strconv"
@@ -84,6 +85,15 @@ type Settings struct {
 	BanReasonMaxLength    int
 }
 
+// defaultAllowedOrigins 返回聊天室 WS Origin 白名单默认值：配置了 PUBLIC_BASE_URL 时只放行线上地址，
+// 否则放行本地开发地址。
+func defaultAllowedOrigins() []string {
+	if base := appconfig.GetPublicBaseURL(); base != "" {
+		return []string{base}
+	}
+	return []string{"http://localhost:5173", "http://127.0.0.1:5173"}
+}
+
 func defaultSettings() Settings {
 	return Settings{
 		MaxContentRunes:       MaxContentRunes,
@@ -100,7 +110,7 @@ func defaultSettings() Settings {
 		RatePerSecond:         1,
 		RateBurst:             5,
 		MaxConnectionsPerIP:   defaultMaxConnectionsPerIP,
-		AllowedOrigins:        []string{"http://localhost:5173", "http://127.0.0.1:5173"},
+		AllowedOrigins:        defaultAllowedOrigins(),
 		LoginMaxFailures:      defaultLoginMaxFailures,
 		LoginFailWindow:       defaultLoginFailWindow,
 		RegisterLimitPerHour:  defaultRegisterLimitPerHour,

@@ -2,6 +2,7 @@
 package config
 
 import (
+	appconfig "blog/config"
 	"blog/dao"
 	"blog/dao/model"
 )
@@ -28,13 +29,31 @@ type Config struct {
 	ArticleLicenseURL string `json:"article_license_url"`
 }
 
+// defaultFrontendURL 返回站点前端地址默认值：部署时配置了 PUBLIC_BASE_URL 就用它，
+// 否则回退本地 Vite 开发地址。
+func defaultFrontendURL() string {
+	if base := appconfig.GetPublicBaseURL(); base != "" {
+		return base
+	}
+	return "http://localhost:5173"
+}
+
+// defaultCORSAllowedOrigins 返回跨域白名单默认值：配置了 PUBLIC_BASE_URL 时只放行线上地址，
+// 否则放行本地开发地址。
+func defaultCORSAllowedOrigins() string {
+	if base := appconfig.GetPublicBaseURL(); base != "" {
+		return base
+	}
+	return "http://localhost:5173,http://127.0.0.1:5173"
+}
+
 // Defaults 返回未配置时的默认站点配置。
 func Defaults() Config {
 	return Config{
 		Title:             "我的博客",
 		Subtitle:          "分享代码学习经验",
 		ReportEmail:       "report@example.com",
-		FrontendURL:       "http://localhost:5173",
+		FrontendURL:       defaultFrontendURL(),
 		ArticleLicense:    "CC BY-NC-SA 4.0",
 		ArticleLicenseURL: "https://creativecommons.org/licenses/by-nc-sa/4.0/",
 	}
@@ -50,7 +69,7 @@ func EnsureDefaults() error {
 		{Name: KeyFrontendURL, Value: defaults.FrontendURL, GroupName: ConfigGroup},
 		{Name: KeyArticleLicense, Value: defaults.ArticleLicense, GroupName: ConfigGroup},
 		{Name: KeyArticleLicenseURL, Value: defaults.ArticleLicenseURL, GroupName: ConfigGroup},
-		{Name: KeyCORSAllowedOrigins, Value: "http://localhost:5173,http://127.0.0.1:5173", GroupName: SecurityConfigGroup},
+		{Name: KeyCORSAllowedOrigins, Value: defaultCORSAllowedOrigins(), GroupName: SecurityConfigGroup},
 	})
 }
 

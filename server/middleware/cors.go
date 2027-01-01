@@ -1,6 +1,7 @@
 package middleware
 
 import (
+	appconfig "blog/config"
 	"blog/dao"
 	"net/http"
 	"strings"
@@ -22,6 +23,11 @@ func loadAllowedCORSOrigins() map[string]struct{} {
 		for _, item := range strings.Split(raw, ",") {
 			add(item)
 		}
+		return set
+	}
+	if base := appconfig.GetPublicBaseURL(); base != "" {
+		add(base)
+		add(dao.ConfigString("site.frontend_url", base))
 		return set
 	}
 	add(dao.ConfigString("site.frontend_url", "http://localhost:5173"))

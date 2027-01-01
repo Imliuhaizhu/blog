@@ -148,6 +148,10 @@ func runHTTP(ctx context.Context) error {
 	if err := config.ValidateJWTConfig(); err != nil {
 		return fmt.Errorf("安全配置校验失败: %w", err)
 	}
+	// 校验站点对外访问地址格式，避免 PUBLIC_BASE_URL 写错导致默认配置回退到本地地址。
+	if err := config.ValidatePublicBaseURL(); err != nil {
+		return fmt.Errorf("站点地址配置校验失败: %w", err)
+	}
 	if err := initDatabase(); err != nil {
 		return err
 	}

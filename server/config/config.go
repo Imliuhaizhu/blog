@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -52,6 +53,28 @@ func GetDBPath() string {
 		return path
 	}
 	return DefaultDBPath
+}
+
+// GetPublicBaseURL 返回站点对外访问地址（PUBLIC_BASE_URL），已去除首尾空白与末尾斜杠。
+// 用于首次初始化站点前端地址、CORS 白名单与聊天室允许来源的默认值；未配置时返回空字符串，
+// 由各模块回退到本地开发地址（http://localhost:5173）。
+func GetPublicBaseURL() string {
+	return strings.TrimRight(strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL")), "/")
+}
+
+// ValidatePublicBaseURL 校验 PUBLIC_BASE_URL 格式：未配置时允许，配置了则必须是 http(s) 完整地址。
+func ValidatePublicBaseURL() error {
+	raw := strings.TrimSpace(os.Getenv("PUBLIC_BASE_URL"))
+	if raw == "" {
+		return nil
+	}
+	if !strings.HasPrefix(raw, "http://") && !strings.HasPrefix(raw, "https://") {
+		return fmt.Errorf("PUBLIC_BASE_URL 格式无效：%q，应以 http:// 或 https:// 开头", raw)
+	}
+	if _, err := url.Parse(raw); err != nil {
+		return fmt.Errorf("PUBLIC_BASE_URL 格式无效: %w", err)
+	}
+	return nil
 }
 
 // GetServerConfig 从环境变量读取 HTTP 服务的监听配置。
